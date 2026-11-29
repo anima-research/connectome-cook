@@ -94,7 +94,7 @@ foreignGitTest('pinned commands retain checkout and fetch diagnostics for an una
   const { gitEnv, bunArgs } = markForeign(dir, shim, [component], process.env);
   const result = install(undefined, gitEnv, bunArgs);
   expect(result.status).toBe(3);
-  expect(result.stderr).toMatch(/fatal: (reference is not a tree|invalid reference):/);
+  expect(result.stderr).toMatch(/fatal: (reference is not a tree: |invalid reference: |unable to read tree \()/);
   expect(result.stderr).toMatch(/not our ref|unadvertised object/);
   expect(result.stderr).toContain(`Cook could not fetch ${ref} from origin`);
 });

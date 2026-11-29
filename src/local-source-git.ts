@@ -11,6 +11,13 @@ export function normalizeLocalSourceUrl(url: string): string {
   return isAbsoluteLocalSource(url) ? url.replace(/\/+$/, '') || '/' : url;
 }
 
+/** Build Cook's override for a normalized absolute local path, if supported. */
+export function exactPathUploadPack(path: string): string | undefined {
+  if (/[*\p{Cc}]/u.test(path)) return;
+  const gitDir = path === '/' ? '/.git' : path + '/.git';
+  return `git -c ${shellQuote('safe.directory=' + path)} -c ${shellQuote('safe.directory=' + gitDir)} upload-pack`;
+}
+
 /** Return undefined if ownership is unknown or out of scope. A result with no
  * override leaves trust to Git. Gitfiles (linked worktrees/submodules) are
  * out of scope; only bare directories and checkouts with a .git directory
@@ -30,11 +37,12 @@ export function inspectLocalSource(url: string, location: string): { uploadPack?
   }
   if (!owner?.isDirectory()) return;
   if (owner.uid === uid) return {};
-  if (/[*\p{Cc}]/u.test(path)) {
+  const uploadPack = exactPathUploadPack(path);
+  if (uploadPack === undefined) {
     log.warn(`${location}: no exact-path exception for a foreign local source with '*' or control characters; leaving trust to Git.`);
     return {};
   }
-  return { uploadPack: `git -c ${shellQuote('safe.directory=' + path)} -c ${shellQuote('safe.directory=' + gitDir)} upload-pack` };
+  return { uploadPack };
 }
 
 export function localSourceUploadPack(url: string, location: string): string | undefined {

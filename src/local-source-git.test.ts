@@ -258,3 +258,14 @@ test('an HTTPS source rewritten by Git does not get a local exception', () => {
   expect(next.stdout.match(/unchanged /g)).toHaveLength(2);
   expect(originUploadPack(checkout, env)).toBe('/operator/bin/git-upload-pack');
 });
+
+test('reuse preserves an operator upload-pack on an owned local origin', () => {
+  expect(install().status).toBe(0);
+  const checkout = join(out, 'app');
+  const operatorUploadPack = '/operator/bin/git-upload-pack';
+  git(checkout, 'config', 'remote.origin.uploadpack', operatorUploadPack);
+  const next = install();
+  expect(next.status).toBe(0);
+  expect(next.stdout.match(/unchanged /g)).toHaveLength(2);
+  expect(originUploadPack(checkout, env)).toBe(operatorUploadPack);
+});

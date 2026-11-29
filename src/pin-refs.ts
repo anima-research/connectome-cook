@@ -41,7 +41,7 @@ export function resolveRemoteRef(
   url: string, ref: string, sslBypass = false, location = 'Source URL', options: PinOptions = {},
 ): string | null {
   assertCredentialFreeSourceUrl(url, location);
-  const uploadPack = options.hostLocal ? localSourceUploadPack(url, options.localSourceLocation ?? 'Component source URL') : undefined;
+  const uploadPack = options.hostLocal ? localSourceUploadPack(url, options.localSourceLocation ?? `${location}.url`) : undefined;
   if (looksLikeSha(ref)) return ref.toLowerCase();
   if (options.hostLocal) url = normalizeLocalSourceUrl(url);
   for (const candidate of candidateRefNames(ref)) {

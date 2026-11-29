@@ -39,7 +39,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, symlink
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import promptsLib from 'prompts';
 import { repositoryIndependentGitEnv } from '../git-env.js';
-import { inspectLocalSource, localSourceUploadPack, normalizeLocalSourceUrl } from '../local-source-git.js';
+import { exactPathUploadPack, inspectLocalSource, localSourceUploadPack, normalizeLocalSourceUrl } from '../local-source-git.js';
 import { looksLikeSha } from '../pin-refs.js';
 import { shellQuote } from '../shell-quote.js';
 import { assertCredentialFreeSourceUrl, sourceLocation } from '../source-url.js';
@@ -315,15 +315,16 @@ function refreshOriginUploadPack(action: CloneAction, sourceUrl: string): void {
   };
   // Compare the raw URL (not Git's insteadOf rewrite) and refuse ambiguity.
   if (read('remote.origin.url', '--includes') !== action.url + '\0') return;
-  const source = inspectLocalSource(sourceUrl, action.role === 'connectome-host' ? '--ch-repo' : 'Component source URL');
+  const source = inspectLocalSource(sourceUrl, action.role === 'connectome-host' ? '--ch-repo' : action.key);
   if (!source) return;
   const { uploadPack } = source;
   const key = 'remote.origin.uploadpack';
   const current = read(key);
   if (uploadPack !== undefined) {
     if (current !== uploadPack + '\0') git('--replace-all', key, uploadPack);
-  } else if (current !== '') {
-    git('--unset-all', key);
+  } else {
+    const cookUploadPack = exactPathUploadPack(normalizeLocalSourceUrl(sourceUrl));
+    if (cookUploadPack !== undefined && current === cookUploadPack + '\0') git('--unset-all', key);
   }
 }
 
@@ -376,7 +377,7 @@ async function executeClone(
     ? commands.run('git', args, cwd ?? process.cwd(), inherit, env)
     : execFileSync('git', args, { env, cwd, stdio: inherit ? ['ignore', 'inherit', 'inherit'] : 'pipe' });
   const uploadPack = preparedCheckout ? undefined : sourceDir ? context.sourceUploadPack
-    : localSourceUploadPack(action.url, action.role === 'connectome-host' ? '--ch-repo' : 'Component source URL');
+    : localSourceUploadPack(action.url, action.role === 'connectome-host' ? '--ch-repo' : action.key);
   const checkout = async (ref: string) => {
     const fetchBySha = !!uploadPack && looksLikeSha(ref);
     try { await git(['checkout', ref], action.target, !fetchBySha); }
@@ -401,7 +402,9 @@ async function executeClone(
         // execFileSync already includes stderr; PinnedCommands does not.
         checkoutReason && !message.includes(checkoutReason) ? checkoutReason : undefined,
         fetchReason,
-        `Cook could not fetch ${ref} from origin; specify the full ref name, a branch or tag containing it, or the full commit ID.`,
+        fetchBySha
+          ? `Cook could not fetch ${ref} from origin; specify the full ref name, a branch or tag containing it, or the full commit ID.`
+          : 'Cook fetches only full commit IDs; specify the full commit ID, the full ref name, or a branch or tag containing it.',
       ].filter(Boolean).join('\n'));
     }
   };
