@@ -35,7 +35,9 @@ export function assertCredentialFreeSourceUrl(
   };
   // Also cover local/scp-style forms and slash/backslash spellings URL()
   // normalizes. Inspect raw userinfo so empty usernames/passwords cannot vanish.
-  const userinfo = url.match(/^(?:[a-z][a-z0-9+.-]*:[/\\]+)?([^/?#]*)@/i)?.[1];
+  const ssh = options.allowGitScp && !/^(?!git\+ssh:)[a-z][a-z0-9+.-]*:[/\\]/i.test(url);
+  const userinfo = url.match(ssh ? /^(?:[a-z][a-z0-9+.-]*:[/\\]+)?([^/#]*)@/i
+    : /^(?:[a-z][a-z0-9+.-]*:[/\\]+)?([^/?#]*)@/i)?.[1];
   if (userinfo !== undefined) {
     // A colon introduces a password component, including an empty password.
     if (userinfo.includes(':')) throw credentialError();
@@ -63,7 +65,7 @@ export function assertCredentialFreeSourceUrl(
     }
   }
   // npm-package-arg treats git+ssh://host:path as scp unless the colon
-  // introduces a numeric port. Raw userinfo and suffixes were checked above.
+  // introduces a numeric port. The raw SSH userinfo check above includes '?'.
   const scpPath = options.allowGitScp ? /^git\+ssh:\/\/([^:#]+:[^#]+)(?:#.*)?$/.exec(url)?.[1] : undefined;
   if (scpPath && !/:[0-9]+(\/|$)/.test(scpPath)) return;
   // Other URL-shaped spellings must parse or fail, never fall through as paths.

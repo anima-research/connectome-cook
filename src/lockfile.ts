@@ -105,6 +105,9 @@ export function fullCommit(commit: string | undefined, location: string): string
 
 const npmArchive = /\.(?:tgz|tar\.gz|tar)$/i;
 const npmScpHost = /^[^@/\\?#]+@([^:/\\?#]+):[^#]+/;
+// npm-package-arg tests these on the whole argument before splitting a name (npa.js:15-16, 37-40).
+const npaUrl = /^(?:git[+])?[a-z]+:/i;
+const npaGit = /^[^@]+@[^:.]+\.[^:]+:.+$/i;
 
 function isRegistryAliasTarget(target: string): boolean {
   // Registry aliases can still refer to legacy names containing ~'!()*.
@@ -128,8 +131,8 @@ export function resolveNpmComponents(sources: McpSource[]): LockedNpmComponent[]
     const spec = source.install.package;
     // Strip an optional registry-name alias, not URL/shorthand userinfo.
     const [, name, target] = /^((?:@[\w.~%'!()*-]+\/)?[\w.~%'!()*-]+)(?:@([\s\S]*))?$/.exec(spec) ?? [];
-    // npm recognizes bare user@dotted.host:path before splitting on "@".
-    const bareScp = npmScpHost.exec(spec)?.[1]?.includes('.');
+    // Use npm's whole-spec Git match unless its URL test takes precedence.
+    const bareScp = !npaUrl.test(spec) && npaGit.test(spec);
     const sourceSpec = bareScp ? spec : target ?? spec;
     const component: LockedNpmComponent = { kind: 'npm', key: source.key, role: source.role ?? 'mcp', spec };
     const location = `${sourceLocation(source)}.npm`;
@@ -147,7 +150,7 @@ export function resolveNpmComponents(sources: McpSource[]): LockedNpmComponent[]
     const shorthandUser = !url && !shortcut && !/^[^/?#]*@/.test(sourceSpec) && /^[\w.%-]+$/.test(name ?? '');
     const checkedSpec = shorthandUser ? spec : sourceSpec;
     const scp = npmScpHost.test(checkedSpec);
-    if (url || hosted || scp) {
+    if (url || hosted || scp || bareScp) {
       assertCredentialFreeSourceUrl(checkedSpec, location, { allowSuffix: true, allowGitScp: true });
     }
     // Names and exact versions describe registry specs only, not e.g. Git,
