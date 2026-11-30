@@ -51,10 +51,12 @@ if (args[0] === '--version') { console.log('git version 2.53.0');
       } },
       ...(scenario === 'authSecret-sidecar' ? { services: [{ name: 'sidecar', image: 'fixture:offline', secrets: ['SOURCE_TOKEN'] }] } : {}),
       ...(scenario === 'authSecret-requirement' ? { requirements: { token: { exposeAs: 'SOURCE_TOKEN' } } } : {}),
-      ...(scenario === 'requirements' ? { requirements: { sdk: { exposeAs: 'SDK_ROOT', probe: [root] } } } : {}),
+      // Keep the recipe bytes (and v2 digest) stable while probing the scratch root.
+      ...(scenario === 'requirements' ? { requirements: { sdk: { exposeAs: 'SDK_ROOT', probe: ['$HOME'] } } } : {}),
     }));
     const out = join(root, 'out');
-    const result = spawnSync(process.execPath, [cli, 'install', recipe, '--out', out, '--no-prompts', '--yes'], {
+    const result = spawnSync('/bin/sh', ['-c', 'umask 022; exec "$@"', 'sh',
+      process.execPath, cli, 'install', recipe, '--out', out, '--no-prompts', '--yes'], {
       env: { PATH: `${bin}:${process.env.PATH}`, HOME: root, TMPDIR: root,
         SOURCE_TOKEN: "synthetic-source-'token", ANTHROPIC_API_KEY: 'synthetic-provider-key',
         COOK_PASS_ENV: 'SOURCE_TOKEN ANTHROPIC_API_KEY', },

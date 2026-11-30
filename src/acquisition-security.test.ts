@@ -211,10 +211,10 @@ for (const declaration of ['source only', 'runtime env', 'requirement'] as const
     for (const command of ['ls-remote', 'init', 'remote', 'fetch', 'checkout', 'rev-parse']) {
       expect(privateCalls.some(call => call.args[0] === command)).toBe(true);
     }
-    // Runtime .env and requirement values match main, independently of Git auth.
+    // Runtime .env retains the value independently of Git auth; the lock never stores it.
     const artifacts = (path: string): string[] => readdirSync(path, { withFileTypes: true })
       .flatMap(entry => entry.isDirectory() ? artifacts(join(path, entry.name))
-        : /^(install-env|custom-env)\.txt$/.test(entry.name) || join(path, entry.name) === join(out, '.env') || (declaration === 'requirement' && join(path, entry.name) === join(out, 'connectome.lock')) ? [] : [readFileSync(join(path, entry.name), 'utf-8')]);
+        : /^(install-env|custom-env)\.txt$/.test(entry.name) || join(path, entry.name) === join(out, '.env') ? [] : [readFileSync(join(path, entry.name), 'utf-8')]);
     for (const secret of [token, header]) {
       expect(gitCalls() + result.stdout + result.stderr + artifacts(out).join('\n')).not.toContain(secret);
     }
@@ -223,8 +223,9 @@ for (const declaration of ['source only', 'runtime env', 'requirement'] as const
     expect(runtimeEnv).toContain(`GITHUB_TOKEN='${token}'`);
     expect(statSync(join(out, '.env')).mode & 0o777).toBe(0o600);
     const lock = JSON.parse(readFileSync(join(out, 'connectome.lock'), 'utf-8'));
-    if (declaration === 'requirement') expect(lock.requirements[0].value).toBe(token);
-    else expect(JSON.stringify(lock)).not.toContain(token);
+    if (declaration === 'requirement') {
+      expect(lock.requirements).toEqual([{ name: 'github', envName: 'GITHUB_TOKEN', origin: 'process-env' }]);
+    }
     if (declaration === 'runtime env') {
       const emitted = JSON.parse(readFileSync(join(out, 'recipes/shared.json'), 'utf-8'));
       expect(emitted.mcpServers.github.env.GITHUB_TOKEN).toBe('${GITHUB_TOKEN}');
@@ -647,8 +648,9 @@ test('R3 production probe: all reviewed bypasses leave every generated file cana
   const out = join(dir, 'out');
   const files = (path: string): string[] => readdirSync(path, { withFileTypes: true })
     .flatMap(entry => entry.isDirectory() ? files(join(path, entry.name)) : [join(path, entry.name)]);
-  const control = run('build', { url: 'https://user-name.1@example.invalid/x.git' });
+  const control = run('build', { url: 'https://user-name.1@example.invalid/x.git' }, ['--pin-refs']);
   expect(control.status).toBe(0);
+  const callsBefore = gitCalls();
   const before = new Map(files(out).map(path => [path, readFileSync(path, 'utf-8')]));
   for (const name of ['Dockerfile', 'README.md', 'connectome.lock']) {
     expect(before.has(join(out, name))).toBe(true);
@@ -672,7 +674,7 @@ test('R3 production probe: all reviewed bypasses leave every generated file cana
       expect(result.status).not.toBe(0);
     }
   }
-  expect(gitCalls()).toBe('');
+  expect(gitCalls()).toBe(callsBefore);
   console.log(`R3 production probe: ${usernames.length * 2} refused builds; ${before.size} files checked per build; no canary or writes`);
 });
 
@@ -847,8 +849,10 @@ for (const name of [
         // Opt-in affects subprocesses only, not main's runtime/lock semantics.
         expect(readFileSync(join(out, '.env'), 'utf-8')).toContain(`${name}='${resolvedValue}'`);
         expect(statSync(join(out, '.env')).mode & 0o777).toBe(0o600);
-        const lock = JSON.parse(readFileSync(join(out, 'connectome.lock'), 'utf-8'));
-        if (requirement) expect(lock.requirements[0].value).toBe(resolvedValue);
+        const lock = readFileSync(join(out, 'connectome.lock'), 'utf-8');
+        if (requirement) expect(JSON.parse(lock).requirements).toEqual([{ name: 'collision', envName: name, origin: 'env-file' }]);
+        expect(lock).not.toContain(resolvedValue);
+        expect(lock).not.toContain(parentValue);
         const emitted = JSON.parse(readFileSync(join(out, 'recipes/collision.json'), 'utf-8'));
         expect(emitted.mcpServers.fixture.env.TOKEN).toBe(`\${${name}}`);
         for (const call of gitEnvironments()) {
@@ -878,9 +882,13 @@ for (const selection of ['none', 'parent', 'unset'] as const) {
     for (const path of ['app/install-env.txt', 'component/custom-env.txt']) {
       expect(buildEnvFile(join(dir, 'out', path)).SDK_ROOT).toBe(selection === 'parent' ? env.SDK_ROOT : undefined);
     }
-    const lock = JSON.parse(readFileSync(join(dir, 'out/connectome.lock'), 'utf-8'));
-    expect(lock.requirements[0]).toMatchObject(selection === 'unset'
-      ? { value: dir, origin: 'probe' } : { value: env.SDK_ROOT, origin: 'process-env' });
+    const out = join(dir, 'out');
+    const value = selection === 'unset' ? dir : env.SDK_ROOT;
+    expect(readFileSync(join(out, '.env'), 'utf-8')).toContain(`SDK_ROOT='${value}'`);
+    const lock = JSON.parse(readFileSync(join(out, 'connectome.lock'), 'utf-8'));
+    expect(lock.requirements).toEqual([{
+      name: 'sdk', envName: 'SDK_ROOT', origin: selection === 'unset' ? 'probe' : 'process-env',
+    }]);
   });
 }
 
@@ -935,15 +943,17 @@ test.each([false, true])('R1-2/R2-6: public Git stderr and command remain visibl
   expect(result.stdout + result.stderr).not.toContain('withheld');
 });
 
-test('R1-4: unchanged private checkout needs no token or Git requests', () => {
+test('R1-4: unchanged private checkout needs no token or remote Git requests', () => {
   const source = { url: 'https://example.invalid/private.git', authSecret: 'GIT_TOKEN' };
   expect(run('install', source).status).toBe(0);
-  const calls = gitCalls();
+  const calls = gitEnvironments().length;
   delete env.GIT_TOKEN;
   const result = run('install', source);
   expect(result.status).toBe(0);
   expect(result.stdout).toContain('unchanged');
-  expect(gitCalls()).toBe(calls);
+  const reuse = gitEnvironments().slice(calls);
+  expect(reuse.map(call => call.args)).toEqual([['rev-parse', 'HEAD'], ['rev-parse', 'HEAD']]);
+  expect(reuse.every(call => call.env.GIT_CONFIG_COUNT === undefined)).toBe(true);
 });
 
 for (const name of ['GH_TOKEN', 'GITHUB_TOKEN']) {
