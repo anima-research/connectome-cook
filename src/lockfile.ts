@@ -4,7 +4,8 @@ import { existsSync, statSync, lstatSync, fchmodSync, readFileSync, writeFileSyn
 import { createRequire } from 'node:module';
 import { join, relative, resolve } from 'node:path';
 import type { InstallPlan } from './plan.js';
-import type { McpSource } from './types.js';
+import type { ExternalServer, McpSource } from './types.js';
+import { recipeFilename } from './configuration.js';
 import { deriveRequiredVars } from './prompts.js';
 import { looksLikeSha } from './pin-refs.js';
 import { assertCredentialFreeSourceUrl, sourceLocation } from './source-url.js';
@@ -51,6 +52,13 @@ export interface LockedRequirement {
   envName: string;
   origin: string;
 }
+interface LockedExternalServer {
+  name: string;
+  command: string;
+  /** Declaring recipe's filename under recipes/. */
+  recipe: string;
+}
+
 interface LockCommon {
   hostDependencies?: import('./host-dependency.js').LockedHostDependency[];
   incomplete?: true;
@@ -74,6 +82,8 @@ export interface LockfileV2 extends LockCommon {
   recipe: { path: string; sha256: string };
   connectomeHost: { url: string; ref: string; commit?: string; path?: string };
   components: LockedComponent[];
+  /** Host-installed servers, not resolved components. No args, env or pin. */
+  external?: LockedExternalServer[];
   requirements: LockedRequirement[];
   build: { dir: string };
   referencedVariables: string[];
@@ -225,6 +235,13 @@ export function outputRecords(
     records.push({ path, mode, ...(digest === undefined ? {} : { sha256: digest }) });
   }
   return records;
+}
+
+/** Keep one entry per declaration; sort by name, command, then recipe. */
+export function lockedExternalServers(servers: readonly ExternalServer[]): LockedExternalServer[] {
+  const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
+  return servers.map(({ name, command, recipePath }) => ({ name, command, recipe: recipeFilename(recipePath) }))
+    .sort((a, b) => compare(a.name, b.name) || compare(a.command, b.command) || compare(a.recipe, b.recipe));
 }
 
 export function writeLockfile(dir: string, lock: Lockfile): void {
