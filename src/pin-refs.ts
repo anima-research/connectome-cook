@@ -61,7 +61,7 @@ export function resolveRemoteRef(
       // copied literally. The URL has already passed credential validation.
       const command = ['git', ...args].map(arg => /^[a-z0-9_./:@=+-]+$/i.test(arg)
         ? arg : "'" + arg.replaceAll("'", "'\\''") + "'").join(' ');
-      const output = authSecret ? privateGitFailureOutput(err, (values ?? process.env)[authSecret]) : '';
+      const output = authSecret ? privateGitFailureOutput(err, url, (values ?? process.env)[authSecret]) : '';
       const guidance = authSecret ? 'no artifacts written. Check the authSecret token and source URL.' : `no output written. run \`${command}\` to see Git's diagnostics.`;
       throw new Error(`--pin-refs: ${location}: could not resolve ${url}@${ref}: remote unreachable or refused (${outcome}); ${guidance}${output ? '\n' + output : ''}`);
     }

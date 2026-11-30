@@ -34,7 +34,8 @@ export function gitEnvironment(): NodeJS.ProcessEnv {
     'GIT_SSH', 'GIT_SSH_COMMAND', 'GIT_SSH_VARIANT', 'GIT_ASKPASS', 'GIT_TERMINAL_PROMPT',
     'GIT_EXEC_PATH', 'GIT_SSL_NO_VERIFY', 'GIT_PROXY_COMMAND',
     'GIT_HTTP_LOW_SPEED_LIMIT', 'GIT_HTTP_LOW_SPEED_TIME', 'GIT_ALLOW_PROTOCOL', 'GIT_PROTOCOL_FROM_USER',
-    'GIT_SSL_CAINFO', 'GIT_SSL_CAPATH', 'GIT_SSL_CERT', 'GIT_SSL_KEY',
+    'GIT_HTTP_PROXY_AUTHMETHOD', 'GIT_HTTP_KEEPALIVE_IDLE', 'GIT_HTTP_KEEPALIVE_INTERVAL', 'GIT_HTTP_KEEPALIVE_COUNT',
+    'GIT_SSL_CAINFO', 'GIT_SSL_CAPATH', 'GIT_SSL_CERT', 'GIT_SSL_CERT_TYPE', 'GIT_SSL_KEY', 'GIT_SSL_KEY_TYPE',
     'GIT_SSL_CERT_PASSWORD_PROTECTED', 'GIT_SSL_VERSION', 'GIT_SSL_CIPHER_LIST',
     'GIT_PROXY_SSL_CAINFO', 'GIT_PROXY_SSL_CAPATH', 'GIT_PROXY_SSL_CERT', 'GIT_PROXY_SSL_KEY',
     'GIT_PROXY_SSL_CERT_PASSWORD_PROTECTED', 'GIT_HTTP_USER_AGENT', 'GIT_HTTP_MAX_REQUESTS',
@@ -90,9 +91,9 @@ export function sourceGitEnvironment(
     env[`GIT_CONFIG_KEY_${count + 1 + index}`] = key;
     env[`GIT_CONFIG_VALUE_${count + 1 + index}`] = 'false';
   }
-  // An Authorization header must never cause Git to get/reject the operator's
-  // unrelated saved login when this token is rejected.
-  env[`GIT_CONFIG_KEY_${count + 4}`] = 'credential.helper';
+  // Do not get/reject the operator's saved login for this origin when the
+  // token is rejected. Helpers can still answer proxy and cert requests.
+  env[`GIT_CONFIG_KEY_${count + 4}`] = `credential.${origin}.helper`;
   env[`GIT_CONFIG_VALUE_${count + 4}`] = '';
   // Removing environment askpass channels alone exposes core.askPass from
   // operator files/includes or indexed config. Override that channel too.
@@ -162,9 +163,11 @@ export function gitFailureOutput(error: unknown, token?: string): string {
 export const AUTH_REDIRECT_HINT = 'authSecret disables HTTP redirects; put the final URL in the recipe.';
 
 /** Private diagnostics use stable English Git errors and retain redaction. */
-export function privateGitFailureOutput(error: unknown, token?: string): string {
+export function privateGitFailureOutput(error: unknown, url: string, token?: string): string {
+  const sourcePrompt = `fatal: could not read Username for '${new URL(url).origin}': terminal prompts disabled`;
+  const { stderr } = error as { stderr?: unknown };
   let output = gitFailureOutput(error, token);
-  if (/could not read (?:Username|Password).*terminal prompts disabled/i.test(output)) {
+  if (String(stderr ?? '').split(/\r?\n/).includes(sourcePrompt)) {
     output = `token rejected (HTTP 401)\n${output}`;
   }
   if (/redirection|redirect (?:from|to)|redirects? (?:not|disallowed|disabled)|requested URL returned error: 30[12378]\b/i.test(output)) {

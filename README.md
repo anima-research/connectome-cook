@@ -167,14 +167,18 @@ Credential Manager and GitHub CLI setups. Builds receive these only if explicitl
 selected. Recipe value names never change Git's environment policy, and
 `COOK_PASS_ENV` applies only to builds, not Git. A source's own `authSecret`
 name is removed from that action's environment and sent through its header
-channel. For these private actions only, credential helpers and askpass are
-disabled and terminal prompts are off: a rejected token cannot erase the
-operator's saved login. Public actions retain external authentication.
+channel. For these private actions only, credential helpers are disabled for
+the source origin, and askpass and terminal prompts are off: a rejected token
+cannot erase the operator's saved login. Encrypted client keys and username-only
+proxy URLs need their passphrase or password supplied by a credential helper.
+Public actions retain external authentication.
 Ambient repository-redirection variables such as
 `GIT_DIR`/`GIT_WORK_TREE`/`GIT_CONFIG_PARAMETERS` are not forwarded to cook's Git
 subprocesses, even if selected for builds. Supported non-routing Git settings remain
 available, including `GIT_EXEC_PATH`, `GIT_SSL_NO_VERIFY`, `GIT_PROXY_COMMAND`,
-`GIT_HTTP_LOW_SPEED_*`, `GIT_ALLOW_PROTOCOL` and `GIT_PROTOCOL_FROM_USER`.
+`GIT_HTTP_LOW_SPEED_*`, `GIT_HTTP_PROXY_AUTHMETHOD`, `GIT_HTTP_KEEPALIVE_*`
+(`IDLE`, `INTERVAL`, `COUNT`), `GIT_SSL_CERT_TYPE`, `GIT_SSL_KEY_TYPE`,
+`GIT_ALLOW_PROTOCOL` and `GIT_PROTOCOL_FROM_USER`.
 
 Allowlisted package-manager variables, proxy URLs and operator-selected values
 can carry credentials: forward these only when you trust the build scripts,

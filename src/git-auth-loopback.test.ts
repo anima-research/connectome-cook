@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 
 type GitCall = { args: string[]; cwd: string };
 
-function traceGit(bin: string, dir: string): string {
+function traceGit(bin: string, dir: string, remoteHeadAfterFetch?: string): string {
   const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
   const callsFile = join(dir, 'calls.jsonl');
   writeFileSync(join(bin, 'git'), `#!${process.execPath}
@@ -15,6 +15,12 @@ import { spawnSync } from 'node:child_process';
 const args = process.argv.slice(2);
 appendFileSync(${JSON.stringify(callsFile)}, JSON.stringify({ args, cwd: process.cwd() }) + '\\n');
 const result = spawnSync(${JSON.stringify(realGit)}, args, { stdio: 'inherit' });
+const remoteHead = ${JSON.stringify(remoteHeadAfterFetch)};
+if (remoteHead && args[0] === 'fetch' && result.status === 0) {
+  // Reproduce Git >= 2.48's post-fetch symref even on older Git.
+  const symref = spawnSync(${JSON.stringify(realGit)}, ['symbolic-ref', 'refs/remotes/origin/HEAD', remoteHead], { stdio: 'inherit' });
+  process.exit(symref.status ?? 1);
+}
 process.exit(result.status ?? 1);
 `, { mode: 0o755 });
   return callsFile;
@@ -346,6 +352,9 @@ test.each([
     if (defaultSha256) writeFileSync(join(home, '.gitconfig'), '[init]\n defaultObjectFormat = sha256\n');
     if (missingHead) git(['--git-dir', join(dir, 'private.git'), 'symbolic-ref', 'HEAD', 'refs/heads/deleted']);
     if (scenario === 'detached-head') {
+      // Ensure the branch picker falls back to its first match: neither the
+      // initial branch nor master points at the detached HEAD.
+      writeFileSync(join(home, '.gitconfig'), '[init]\n defaultBranch = master\n');
       git(['--git-dir', join(dir, 'private.git'), 'update-ref', '--no-deref', 'HEAD', `refs/heads/${branch}`]);
     }
     if (scenario === 'many-tags') {
@@ -388,7 +397,7 @@ test.each([
         mcpServers: { fixture: { command: 'node', source: { url, ...(ref ? { ref } : {}), authSecret: 'PRIVATE_TOKEN' } } } }));
       const bin = join(dir, 'bin'); mkdirSync(bin);
       writeFileSync(join(bin, 'bun'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-      const callsFile = traceGit(bin, dir);
+      const callsFile = traceGit(bin, dir, scenario === 'detached-head' ? `refs/remotes/origin/${branch}` : undefined);
       const out = join(dir, 'out');
       await run(process.execPath, [resolve(import.meta.dir, '../bin/cook'), 'install', recipe,
         '--out', out, '--yes', '--no-prompts', '--ch-repo', source], {

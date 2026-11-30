@@ -319,7 +319,7 @@ async function executeClone(
         : execFileSync('git', args, { env, cwd, encoding: 'utf8', stdio: action.authSecret ? ['ignore', 'pipe', 'pipe'] : ['ignore', 'inherit', 'inherit'] }) ?? '';
     } catch (err) {
       const { status, code } = err as { status?: number; code?: string };
-      const output = action.authSecret ? privateGitFailureOutput(err, values[action.authSecret]) : gitFailureOutput(err);
+      const output = action.authSecret ? privateGitFailureOutput(err, action.url, values[action.authSecret]) : gitFailureOutput(err);
       throw new Error(`${action.key}: git ${command} failed (${status ?? code ?? 'unknown'}).${output ? '\n' + output : ''}`);
     }
   };
@@ -362,14 +362,14 @@ async function executeClone(
         await git(['remote', 'add', 'origin', action.url], action.target);
         // The fetch wrapper repeats the target-local rewrite check after re-init.
       }
-      // remote add's refspec fetches all branches, including remote HEAD.
+      // remote add's refspec fetches all branches.
       // Explicit --tags also brings in tags unreachable from any branch, as
       // clone does, so subsequent branch/tag/SHA checkouts see the same objects.
       await git(['fetch', '--tags', 'origin'], action.target);
       let branch = /^ref: refs\/heads\/(.+)\tHEAD$/m.exec(head)?.[1];
       if (!branch && sha) {
         const matches = (await git(['for-each-ref', `--points-at=${sha}`, '--format=%(refname:strip=3)',
-          'refs/remotes/origin/'], action.target)).trim().split('\n').filter(Boolean);
+          'refs/remotes/origin/'], action.target)).trim().split('\n').filter(name => name && name !== 'HEAD');
         const preferred = (await git(['symbolic-ref', '--short', 'HEAD'], action.target)).trim();
         branch = matches.find(name => name === preferred) ?? matches.find(name => name === 'master') ?? matches[0];
       }
