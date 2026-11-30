@@ -72,7 +72,7 @@ test('CLI installs the artifact version offline, previews and records direct/ove
   expect(JSON.parse(readFileSync(join(out, 'app/node_modules/fixture-local-input/package.json'), 'utf8')).version).toBe('1.2.3');
   const lock = JSON.parse(readFileSync(join(out, 'connectome.lock'), 'utf8'));
   const d = lock.hostDependencies[0];
-  expect(lock.version).toBe(1); expect(lock.connectomeHost.commit).toBe(commit);
+  expect(lock.version).toBe(2); expect(lock.connectomeHost.commit).toBe(commit);
   expect(d).toEqual({ name: 'fixture-local-input', originalRange: '^1.0.0', version: '1.2.3', sha256: digest, size: statSync(archive).size, snapshot: d.snapshot,
     packageJsonDelta: { direct: { section: 'dependencies', name: 'fixture-local-input', before: '^1.0.0', after: 'file:' + d.snapshot }, override: { section: 'overrides', name: 'fixture-local-input', before: null, after: 'file:' + d.snapshot } } });
   expect(d.snapshot).toBe(join(out, 'host-inputs', digest + '.tgz'));
@@ -231,9 +231,12 @@ import * as fs from 'node:fs';
 const original = fs.fsyncSync;
 const installDir = ${JSON.stringify(out)};
 spyOn(fs, 'fsyncSync').mockImplementation(fd => {
-  if (fs.existsSync(installDir + '/connectome.lock')
-      && fs.fstatSync(fd).isDirectory() && fs.readlinkSync('/proc/self/fd/' + fd) === installDir) {
-    throw Object.assign(new Error('fixture directory fsync EIO'), { code: 'EIO' });
+  const synced = fs.fstatSync(fd);
+  if (synced.isDirectory() && fs.existsSync(installDir + '/connectome.lock')) {
+    const target = fs.statSync(installDir);
+    if (synced.dev === target.dev && synced.ino === target.ino) {
+      throw Object.assign(new Error('fixture directory fsync EIO'), { code: 'EIO' });
+    }
   }
   original(fd);
 });
