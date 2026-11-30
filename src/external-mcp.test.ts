@@ -181,7 +181,7 @@ describe('external servers on the CLI', () => {
     expect(install.status).toBe(0);
     expect(install.stdout).not.toContain('COPY');
     const lock = JSON.parse(readFileSync(join(out, 'connectome.lock'), 'utf8'));
-    expect(lock.version).toBe(1);
+    expect(lock.version).toBe(2);
     expect(lock.components).toEqual([]);
     expect(lock.external).toEqual([
       { name: 'alpha', command: external.command, recipe: 'child.json' },
