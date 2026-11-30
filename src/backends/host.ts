@@ -105,6 +105,7 @@ export { DEFAULT_CH_REF, DEFAULT_CH_REPO_URL } from '../generators/dockerfile.js
 export interface CloneAction {
   key: string;
   role: 'mcp' | 'extension' | 'connectome-host';
+  location: string;
   url: string;
   ref: string;
   /** Pinned commit (--pin-refs): checked out instead of the branch tip. */
@@ -184,6 +185,7 @@ export function planHostActions(plan: InstallPlan, options: HostBackendOptions):
   clones.push({
     key: 'connectome-host',
     role: 'connectome-host',
+    location: '--ch-repo',
     url: normalizeLocalSourceUrl(options.chRepoUrl),
     ref: options.chRef,
     target: join(options.installDir, 'app'),
@@ -214,6 +216,7 @@ export function planHostActions(plan: InstallPlan, options: HostBackendOptions):
     clones.push({
       key: source.key,
       role: source.role === 'extension' ? 'extension' : 'mcp',
+      location: `${sourceLocation(source)}.url`,
       url: normalizeLocalSourceUrl(source.url),
       ref: source.ref,
       target: hostPathFor(options.installDir, source.inContainerPath),
@@ -315,7 +318,7 @@ function refreshOriginUploadPack(action: CloneAction, sourceUrl: string): void {
   };
   // Compare the raw URL (not Git's insteadOf rewrite) and refuse ambiguity.
   if (read('remote.origin.url', '--includes') !== action.url + '\0') return;
-  const source = inspectLocalSource(sourceUrl, action.role === 'connectome-host' ? '--ch-repo' : action.key);
+  const source = inspectLocalSource(sourceUrl, action.location);
   if (!source) return;
   const { uploadPack } = source;
   const key = 'remote.origin.uploadpack';
@@ -377,7 +380,7 @@ async function executeClone(
     ? commands.run('git', args, cwd ?? process.cwd(), inherit, env)
     : execFileSync('git', args, { env, cwd, stdio: inherit ? ['ignore', 'inherit', 'inherit'] : 'pipe' });
   const uploadPack = preparedCheckout ? undefined : sourceDir ? context.sourceUploadPack
-    : localSourceUploadPack(action.url, action.role === 'connectome-host' ? '--ch-repo' : action.key);
+    : localSourceUploadPack(action.url, action.location);
   const checkout = async (ref: string) => {
     const fetchBySha = !!uploadPack && looksLikeSha(ref);
     try { await git(['checkout', ref], action.target, !fetchBySha); }

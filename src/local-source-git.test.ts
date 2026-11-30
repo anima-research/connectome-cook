@@ -130,6 +130,9 @@ for (const character of ['*', '\u0085']) foreignGitTest(`foreign local source le
   const result = install();
   expect(result.status).not.toBe(0);
   expect(result.stderr).toContain('dubious ownership');
+  const warning = result.stderr.split('\n').find(line => line.includes('leaving trust to Git')) ?? '';
+  expect(warning).toContain('mcpServers.comp.source.url');
+  expect(warning).not.toContain(bad);
   expect(existsSync(join(out, 'private' + character + 'path'))).toBe(false);
 });
 

@@ -145,8 +145,8 @@ test('R1 PATH: only bun and node exposed, unrelated tools retain precedence', ()
 test('R1 role lookup: engine binding ignores clone array order', async () => {
   const host = await import('./backends/host.js');
   const actions = { clones: [
-    { key: 'mcp', role: 'mcp' as const, url: repo, ref: 'main', target: '/mcp', buildCommand: 'make' },
-    { key: 'host', role: 'connectome-host' as const, url: repo, ref: 'main', target: '/host', buildCommand: 'bun install' },
+    { key: 'mcp', role: 'mcp' as const, location: 'mcpServers.comp.source.url', url: repo, ref: 'main', target: '/mcp', buildCommand: 'make' },
+    { key: 'host', role: 'connectome-host' as const, location: '--ch-repo', url: repo, ref: 'main', target: '/host', buildCommand: 'bun install' },
   ], copies: [], skipped: [], localExtensionPaths: new Map<string, string>() };
   host.bindHostEngine(actions, bun);
   expect(actions.clones[0]!.buildCommand).toBe('make');
