@@ -235,3 +235,13 @@ test('R4-2 private file validation and IO errors name the file', () => {
     expect(() => writePrivateLayoutFile(file, 'replacement', 0o600)).toThrow('injected IO failure');
   } finally { mocked.mockRestore(); }
 });
+
+test('R5-2c private file errors name the destination only once', () => {
+  const file = join(dir, 'control.json');
+  symlinkSync(join(dir, 'elsewhere'), file);
+  const replace = () => writePrivateLayoutFile(file, 'replacement', 0o600);
+  let error: unknown;
+  try { replace(); } catch (caught) { error = caught; }
+  expect(error).toBeInstanceOf(Error);
+  expect((error as Error).message.split(file)).toHaveLength(2);
+});

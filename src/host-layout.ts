@@ -96,12 +96,15 @@ export function applyConnectorState(configuration: Recipe, layout: HostLayout): 
   }
 }
 
-/** Only paths move: preserve mount names, permissions and all other options. */
+/** Rebase mount paths, preserving names, permissions and supported options. */
 export function applyWorkspaceMounts(configuration: Recipe, layout: HostLayout): void {
   const workspace = configuration.modules?.workspace;
   if (workspace === false) return;
   if (workspace === null || (typeof workspace === 'object' && !Array.isArray(workspace.mounts))) {
     throw new Error('E_HOST_LAYOUT: modules.workspace requires a mounts array');
+  }
+  if (typeof workspace === 'object' && Object.hasOwn(workspace, 'outsideMounts')) {
+    throw new Error('E_HOST_LAYOUT: modules.workspace.outsideMounts requires the default layout');
   }
   const mounts = typeof workspace === 'object' ? workspace.mounts : [
     { name: 'input', path: './input', mode: 'read-only' as const },
@@ -132,7 +135,7 @@ export function validateLayoutStdio(configuration: Recipe): void {
       const variable = value.includes('${');
       const relative = value === '.' || value === '..' || value.startsWith('./') || value.startsWith('../')
         || (index === 0 && !isAbsolute(value) && value.includes('/'))
-        || /^--?[^=]+=\.\.?\//.test(value);
+        || /^--?[^=]+=\.\.?(?:\/|$)/.test(value);
       if (variable || relative) {
         throw new Error(`E_HOST_LAYOUT: stdio server ${name}: ${variable ? 'variable' : 'CWD-relative'} executable/arg ${JSON.stringify(value)}`);
       }

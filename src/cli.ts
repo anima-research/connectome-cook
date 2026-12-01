@@ -98,14 +98,9 @@ async function runBuildPipeline(argv: string[]): Promise<BuildResult> {
     // mri auto-handles `--no-<flag>` as `flag: false`; we read it as
     // `flags.prompts === false` below.
     boolean: ['help', 'strict', 'pin-refs', 'allow-incomplete-templates'],
-    string: ['out', 'env-file', 'image-name', 'layout'],
+    string: ['out', 'env-file', 'image-name'],
     alias: { h: 'help' },
   });
-
-  if (Object.hasOwn(flags, 'layout')) {
-    log.error('E_HOST_LAYOUT: --layout is only supported by cook install, not build/run');
-    return { exitCode: 1, outDir: '' };
-  }
 
   if (flags.help) {
     process.stdout.write(BUILD_USAGE);
@@ -413,13 +408,9 @@ async function handleRun(argv: string[]): Promise<number> {
   // found regardless of flag order.
   const runFlags = mri(buildArgs, {
     boolean: ['rebuild', 'help', 'strict', 'pin-refs', 'allow-incomplete-templates'],
-    string: ['out', 'env-file', 'image-name', 'layout'],
+    string: ['out', 'env-file', 'image-name'],
     alias: { h: 'help' },
   });
-  if (Object.hasOwn(runFlags, 'layout')) {
-    log.error('E_HOST_LAYOUT: --layout is only supported by cook install, not build/run');
-    return 1;
-  }
 
   const [target] = runFlags._ as string[];
 
@@ -647,9 +638,15 @@ export async function main(argv: string[]): Promise<void> {
   }
 
   const commandArgs = argv.slice(1, argv.indexOf('--') === -1 ? undefined : argv.indexOf('--'));
-  for (const flag of ['--host-dependency', '--drop-host-dependencies', '--layout']) {
-    if (first !== 'install' && commandArgs.some(arg => arg === flag || arg.startsWith(flag + '='))) {
-      throw new Error(`${flag === '--layout' ? 'E_HOST_LAYOUT: ' : ''}${flag} is only supported by install`);
+  if (first !== 'install') {
+    // mri treats --no-layout as layout: false; reject it here too.
+    if (commandArgs.some(arg => /^--(?:no-)?layout(?:=|$)/.test(arg))) {
+      throw new Error('E_HOST_LAYOUT: --layout is only supported by install');
+    }
+    for (const flag of ['--host-dependency', '--drop-host-dependencies']) {
+      if (commandArgs.some(arg => arg === flag || arg.startsWith(flag + '='))) {
+        throw new Error(`${flag} is only supported by install`);
+      }
     }
   }
   const handler = SUBCOMMANDS[first];

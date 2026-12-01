@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { layoutTestDirectory } from './test-layout-directory.js';
-import { join, resolve } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { checkEngine, preflightHostEngines } from './host-engines.js';
 
 let dir: string, repo: string, bun: string, node: string, recipe: string, out: string;
@@ -21,8 +22,8 @@ beforeEach(() => {
   writeFileSync(recipe, JSON.stringify({ name: 'Fixture', agent: { systemPrompt: 'Test' }, mcpServers: { local: { command: 'node', args: ['fixture.js'] } } }));
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
-function install(extra: string[] = []) {
-  return spawnSync(process.execPath, [resolve('bin/cook'), 'install', recipe, '--out', out, '--ch-repo', repo, '--ch-ref', 'main', '--no-prompts', '--yes', ...extra], { encoding: 'utf8' });
+function install(extra: string[] = [], env = process.env) {
+  return spawnSync(process.execPath, [resolve('bin/cook'), 'install', recipe, '--out', out, '--ch-repo', repo, '--ch-ref', 'main', '--no-prompts', '--yes', ...extra], { encoding: 'utf8', env });
 }
 test('engine preflight checks selected source, pins commit, and records absolute engines through CLI', () => {
   const checked = preflightHostEngines(repo, 'main', bun, node);
@@ -251,22 +252,43 @@ function layoutFile() {
 }
 test('CLI split install separates configuration, code, state and workspace and exports static unit', () => {
   const c = splitLayout();
-  const args = ['--bun-path', bun, '--node-path', node, '--layout', layoutFile(), '--user-unit', 'example.service'];
+  const original = JSON.parse(readFileSync(recipe, 'utf8'));
+  original.agent.provider = 'openai-codex';
+  original.mcpServers.local.env = { VALUE: '${COOK_SPLIT_LOCK_VALUE}' };
+  writeFileSync(recipe, JSON.stringify(original));
+  const envFile = join(dir, 'values.env');
+  writeFileSync(envFile, 'COOK_SPLIT_LOCK_VALUE=fixture\n');
+  const args = ['--bun-path', bun, '--node-path', node, '--layout', layoutFile(), '--user-unit', 'example.service', '--env-file', envFile];
+  const recipeOutput = join(c.config, 'recipes/recipe.json');
+  const checkLock = () => {
+    const lock = JSON.parse(readFileSync(join(out, 'connectome.lock'), 'utf8'));
+    expect(lock.version).toBe(2);
+    expect(lock.layout).toEqual(c);
+    expect(lock.state.path).toBe(c.state);
+    expect(lock.build.dir).toBe(out);
+    expect(lock.outputs).toContainEqual({
+      path: relative(out, recipeOutput),
+      mode: 0o600,
+      sha256: createHash('sha256').update(readFileSync(recipeOutput)).digest('hex'),
+    });
+    expect(lock.outputs).toContainEqual({ path: '../config/.env', mode: 0o600 });
+  };
   const result = install(args);
   if (result.status) console.error(result.stdout, result.stderr);
   expect(result.status).toBe(0);
-  expect(existsSync(join(c.config, 'recipes/recipe.json'))).toBe(true);
   expect(existsSync(join(out, 'recipes'))).toBe(false);
-  for (const path of [join(c.config, 'recipes/recipe.json'), join(out, 'bunfig.toml'), join(out, '.cook-layout.json'), join(out, 'connectome.lock'), join(out, 'example.service')]) expect(statSync(path).mode & 0o7777).toBe(0o600);
+  for (const path of [recipeOutput, join(out, 'bunfig.toml'), join(out, '.cook-layout.json'), join(out, 'connectome.lock'), join(out, 'example.service')]) expect(statSync(path).mode & 0o7777).toBe(0o600);
   expect(statSync(join(out, 'run.sh')).mode & 0o7777).toBe(0o700);
-  const config = JSON.parse(readFileSync(join(c.config, 'recipes/recipe.json'), 'utf8'));
+  const config = JSON.parse(readFileSync(recipeOutput, 'utf8'));
   expect(config.mcpServers.local.env.SETTINGS).toBe(join(c.state, 'connectors/local/settings/config.json'));
   const launcher = readFileSync(join(out, 'run.sh'), 'utf8');
   expect(launcher).toContain("export DATA_DIR='" + c.state + "'");
   expect(launcher).toContain("cd '" + c.state + "'");
-  expect(launcher).toContain("'" + join(c.config, 'recipes/recipe.json') + "'");
+  expect(launcher).toContain("'" + recipeOutput + "'");
   expect(readFileSync(join(out, 'example.service'), 'utf8')).toContain('WorkingDirectory=' + c.state);
+  checkLock();
   expect(install(args).status).toBe(0);
+  checkLock();
   expect(install(['--bun-path', bun, '--node-path', node]).status).not.toBe(0);
 });
 test('split layout reinstall ignores root, consumer and environment key order but rejects changed paths', () => {
@@ -803,6 +825,7 @@ for (const [command, args] of [
   ['node', ['${TOOLS}/x.js']], ['node', ['${TOOL_HELPER:-./helper.js}']],
   ['node', ['--config=./cfg.json']], ['node', ['--config=../cfg.json']],
   ['node', ['--root', '.']], ['npx', ['..']], ['npx', ['.']],
+  ['node', ['--root=.']], ['node', ['--root=..']],
 ] as const) {
   test(`R4-1 CLI refuses CWD-dependent stdio ${command} ${args.join(' ')}`, () => {
     const original = JSON.parse(readFileSync(recipe, 'utf8'));
@@ -811,6 +834,21 @@ for (const [command, args] of [
     const result = install(['--layout', layoutFile(), '--bun-path', bun, '--node-path', node]);
     expect(result.status).toBe(1);
     expect(result.stderr).toContain('E_HOST_LAYOUT: stdio server local:');
+    expect(result.stdout).not.toContain('Host install plan');
+    expect(existsSync(out)).toBe(false);
+  });
+}
+for (const [option, modules] of [
+  ['modules.setup', { setup: true }],
+  ['modules.workspace.outsideMounts (read-only)', { workspace: { mounts: [{ name: 'input', path: './input' }], outsideMounts: 'read-only' } }],
+  ['modules.workspace.outsideMounts (read-write)', { workspace: { mounts: [{ name: 'input', path: './input' }], outsideMounts: 'read-write' } }],
+] as const) {
+  test(`R6 CLI refuses split layout with ${option} before the preview`, () => {
+    const original = JSON.parse(readFileSync(recipe, 'utf8'));
+    writeFileSync(recipe, JSON.stringify({ ...original, modules }));
+    const result = install(['--layout', layoutFile(), '--bun-path', bun, '--node-path', node]);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('E_HOST_LAYOUT: ' + option.split(' ')[0]);
     expect(result.stdout).not.toContain('Host install plan');
     expect(existsSync(out)).toBe(false);
   });
@@ -841,15 +879,20 @@ test('R4-5c layout requires explicit out before recipe resolution or prompts', (
 test('R4-5c all other subcommands reject layout before loading the recipe', () => {
   rmSync(recipe);
   for (const command of ['check', 'init', 'cook', 'build', 'run']) {
-    const result = spawnSync(process.execPath, [resolve('bin/cook'), command, recipe, '--layout=missing'], { encoding: 'utf8' });
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain('E_HOST_LAYOUT: --layout is only supported by install');
-    expect(result.stdout).not.toContain('walking recipe');
+    for (const flag of ['--layout=missing', '--no-layout']) {
+      const result = spawnSync(process.execPath, [resolve('bin/cook'), command, recipe, flag], { encoding: 'utf8' });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain('E_HOST_LAYOUT: --layout is only supported by install');
+      expect(result.stdout).not.toContain('walking recipe');
+    }
   }
 });
 test('R4-5d preview lists only written env and includes runtime engine controls', () => {
   const c = splitLayout(), args = ['--layout', layoutFile(), '--bun-path', bun, '--node-path', node];
-  const first = install(args);
+  const env = { ...process.env };
+  delete env.ANTHROPIC_API_KEY;
+  delete env.ANTHROPIC_AUTH_TOKEN;
+  const first = install(args, env);
   expect(first.status).toBe(0);
   expect(first.stdout).not.toContain(join(c.config, '.env'));
   expect(first.stdout).toContain(join(c.runtime, '.cook-engines') + '/\n');
@@ -860,7 +903,7 @@ test('R4-5d preview lists only written env and includes runtime engine controls'
   original.mcpServers.local.env = { VALUE: '${COOK_R4_VALUE}' };
   writeFileSync(recipe, JSON.stringify(original));
   const envFile = join(dir, 'values.env'); writeFileSync(envFile, 'COOK_R4_VALUE=fixture\n');
-  const second = install([...args, '--env-file', envFile]);
+  const second = install([...args, '--env-file', envFile], env);
   expect(second.status).toBe(0); expect(second.stdout).toContain(join(c.config, '.env'));
   expect(existsSync(join(c.config, '.env'))).toBe(true);
 });

@@ -913,6 +913,22 @@ test('merge dependency interaction: split roots keep pinned snapshots and all lo
   expect(restored.dependencies['fixture-local-input']).toBe('^1.0.0'); expect(restored.overrides).toBeUndefined();
 });
 
+test('R6-4 split pins refuse symlinked host-inputs before the preview', () => {
+  const { args } = splitDependencyOptions();
+  const inputs = join(out, 'host-inputs');
+  const external = join(dir, 'external');
+  mkdirSync(out, { mode: 0o700 });
+  mkdirSync(external, { mode: 0o700 });
+  symlinkSync(external, inputs);
+  const result = install(['--host-dependency', option(), ...args]);
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain('E_HOST_LAYOUT:');
+  expect(result.stderr).toContain(inputs);
+  expect(result.stdout).not.toContain('Host install plan');
+  expect(readdirSync(out)).toEqual(['host-inputs']);
+  expect(readdirSync(external)).toEqual([]);
+});
+
 test('merge dependency interaction: failed split pin reinstall retains incomplete private metadata and retries offline', () => {
   const { layout, bun, resetBun, args } = splitDependencyOptions();
   const pinned = ['--host-dependency', option(), ...args];

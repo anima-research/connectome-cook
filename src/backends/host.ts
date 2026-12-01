@@ -69,7 +69,7 @@ import {
   resolveNpmComponents,
 } from '../lockfile.js';
 import { applyConnectorState, applyWorkspaceMounts, provisionLayout, type HostLayout, validateLayoutStdio, validateLayoutConsumers } from '../host-layout.js';
-import { writePrivateLayoutFile } from '../layout-directory.js';
+import { provisionLayoutDirectory, writePrivateLayoutFile } from '../layout-directory.js';
 import { isPathWithin } from '../path-containment.js';
 import { renderUserUnit, validateUserUnit } from '../host-unit.js';
 import { assertHostEnginePath } from '../host-engine-path.js';
@@ -606,6 +606,7 @@ export async function runHostBackend(
   if (layout) {
     if (!options.bunPath || !options.nodePath) throw new Error('E_HOST_LAYOUT: --layout requires both --bun-path and --node-path');
     if (plan.credentialFiles.length || (plan.parentWalk.recipe.services ?? []).length || plan.walks.some(w => (w.recipe.containerTemplateFiles ?? []).length)) throw new Error('E_HOST_LAYOUT: sidecars, legacy credential files and templates require the default layout');
+    if (plan.walks.some(w => w.recipe.modules?.setup === true)) throw new Error('E_HOST_LAYOUT: modules.setup requires the default layout');
     if (Object.hasOwn(plan.values, 'DATA_DIR') || Object.hasOwn(plan.values, 'WORKSPACE_DIR')) throw new Error('E_HOST_LAYOUT: layout owns runtime roots');
     validateLayoutConsumers(layout, plan.walks.map(w => w.recipe));
     // Validate mount exposure before fetching/building; lowering below moves paths.
@@ -784,6 +785,10 @@ async function materializeHost(
   }
 
   const hasRecordedPins = assertHostDependencyReinstall(installDir, existingLock?.hostDependencies, dependencyInputs, options.dropHostDependencies);
+  if (layout && dependencyInputs.length) {
+    try { provisionLayoutDirectory(join(layout.runtime, 'host-inputs'), false); }
+    catch (error) { throw new Error(`E_HOST_LAYOUT: ${error instanceof Error ? error.message : String(error)}`); }
+  }
   const dependencies = dependencyInputs.length ? await preflightHostDependencies(options.chRepoUrl, options.chCommit ?? options.chRef, dependencyInputs, installDir, onStaged, commands) : undefined;
   if (dependencies) {
     installDir = dependencies.installDir;

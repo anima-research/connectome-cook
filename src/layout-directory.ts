@@ -57,6 +57,7 @@ function assertPrivateFile(fd: number): void {
 export function writePrivateLayoutFile(path: string, content: string, mode: number): void {
   try { writeLayoutFile(path, content, mode); }
   catch (error) {
+    if (error instanceof Error && (error as NodeJS.ErrnoException).path === path) throw error;
     throw new PrivateDirectoryError(`${error instanceof Error ? error.message : String(error)}: ${path}`);
   }
 }

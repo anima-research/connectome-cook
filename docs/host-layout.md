@@ -22,19 +22,21 @@ The runtime root must equal --out; all five roots must be absolute, distinct (in
 
 Code, run.sh, the optional exported unit, connectome.lock, .cook-layout.json
 and a generated bunfig.toml live under runtime. Lowered recipes and .env live
-under config. The confirmation preview names these actual destinations.
+under config. See the [v2 lock field table](../README.md#connectomelock-v2)
+for the split record and how to resolve output paths. The confirmation preview
+names the actual destinations.
 The launcher sets DATA_DIR to state, WORKSPACE_DIR to workspace, and runs with
 **state as CWD** and umask 077. The optional unit declares the same state root
 as a bare WorkingDirectory, using the user-unit renderer's percent escaping
 and terminal-backslash/trailing-whitespace refusal.
 
-State is intentional: connectome-host 0.25.0 resolves
+State is intentional: connectome-host 0.29.0 resolves
 fleet child stores (`child.dataDir` or `data/NAME`), `mcpl-servers.agent.json`,
 `mcpl-servers.json`, `sleep-privileged.json`, `logs/failures.log`,
-`modules.heartbeat.statePath` and `modules.heartbeat.importFrom`, and lessons
-exports (`output/`, on `/export`, quit and session switch) against
-process.cwd(). Host-owned relative state paths therefore stay in state, not
-the agent workspace or code checkout.
+`modules.heartbeat.statePath`, the `configPath` and `remindersPath` fields of
+`modules.heartbeat.importFrom`, and lessons exports (`output/`, on `/export`,
+quit and session switch) against `process.cwd()`. Host-owned relative state
+paths therefore stay in state, not the agent workspace or code checkout.
 Audit explicit absolute host path overrides separately; Cook does not rebase them.
 The launcher passes `--no-env-file --config=<runtime>/bunfig.toml` to Bun. This
 prevents cwd .env loading and uses runtime-owned configuration without preloads
@@ -72,6 +74,8 @@ and relative paths escaping to expose these reserved roots, refuse.
 Mount paths containing `${…}` are refused with the mount name: later runtime
 substitution could change both their base and reserved-root exposure. Use literal
 paths in the layout recipe. External literal absolute mounts remain unchanged.
+`modules.workspace.outsideMounts` is refused because it permits access beyond
+the declared mounts, including to reserved roots.
 These mappings are not a filesystem sandbox; audit mount contents and symlinks separately.
 
 WORKSPACE_DIR itself has **no connectome-host consumer**; the lowered absolute
@@ -89,9 +93,13 @@ Other connector-specific paths are not guessed or automatically rebased: declare
 each state-file env binding explicitly and audit remaining paths.
 After lowering, stdio commands and args equal to `.` or `..`, starting with
 `./` or `../`, or containing `${` refuse with the server name and value.
-Non-absolute commands containing `/` and flag args with `=./` or `=../` also
-refuse. Source-backed plain relative first args that lower to absolute paths
-remain supported. Use literal absolute executable/script paths for other cases.
+Non-absolute commands containing `/` and flag values equal to `.` or `..` or
+starting with `./` or `../` in `--flag=value` (or `-f=value`) also refuse.
+Source-backed plain relative first args that lower to absolute paths remain
+supported. Use literal absolute paths for CWD-relative executable/script paths
+and path-valued args. For a command or arg containing `${`, put the concrete
+value directly in the recipe (an absolute path where applicable); supplying a
+value via the environment or `--env-file` does not bypass this check.
 Bare relative args such as `dist/index.js` cannot be distinguished from package
 specs and remain the operator's responsibility to audit for the changed CWD.
 Relative environment values (e.g. `CFG_PATH=./cfg.json`) also
@@ -99,8 +107,9 @@ change base from runtime/app to state; Cook cannot safely classify or rebase
 those values. Audit every consumer's relative env paths explicitly.
 
 Linux provisioning creates 0700 roots and state-file parent directories owned
-by the effective user. Root and sub-root checks (including config/recipes and
-state/connectors parents) run before confirmation without creating directories.
+by the effective user. Root and sub-root checks (including `config/recipes`,
+`state/connectors` parents, and `runtime/host-inputs` when dependencies are
+pinned) run before confirmation without creating directories.
 Provisioning and private-file errors name the destination path. Existing roots
 with other ownership/modes, symlink ancestors and non-directories refuse. Every ancestor must be owned by root or
 the effective user. Group/other-writable ancestors additionally require the
@@ -118,10 +127,13 @@ concurrent filesystem changes.
 
 This first opt-in supports standalone hosts: sidecars, container template files
 and legacy recipe credentialFiles refuse rather than leaving mutable files in
-the code tree. Use the default layout for those shapes. Changing or removing a recorded layout on reconcile refuses. The persistent
-runtime `.cook-layout.json` marker records `installing` after confirmation,
-before invalidating any stale reuse lock or starting builds; only after the new lock
-is durable does it become `installed`. An interrupted `installing` phase can
+the code tree. Enabling `modules.setup` is also refused: without
+`CONNECTOME_SETUP_DIR`, it writes `.setup/` and stored keys in `.env` under the
+host CWD, but the split launcher sources only config's `.env`. Use the default
+layout for these features. Changing or removing a recorded layout on reconcile
+refuses. The persistent runtime `.cook-layout.json` marker records `installing`
+after confirmation, before invalidating any stale reuse lock or starting builds;
+only after the new lock is durable does it become `installed`. An interrupted `installing` phase can
 resume with the exact same layout, even after a failed first install left no
 lock. A failed reinstall keeps the prior lock marked `incomplete`, preserving
 layout, engine, dependency and unit metadata without authorizing clone reuse.
@@ -165,7 +177,7 @@ backups. There is no importer or in-place adoption; use fresh roots for changes.
    | Other top-level DATA_DIR contents under `<install>/data/` | Same paths directly under `<state>/` |
    | `<install>/app/data/NAME` or relative `child.dataDir` | `<state>/data/NAME` or same relative child path |
    | `<install>/app/mcpl-servers.agent.json`, `mcpl-servers.json`, `sleep-privileged.json` | Same filenames under `<state>/` |
-   | Relative `modules.heartbeat.statePath` / `modules.heartbeat.importFrom` under `<install>/app/` | Same relative paths under `<state>/` |
+   | Relative `modules.heartbeat.statePath` or `modules.heartbeat.importFrom.configPath` / `modules.heartbeat.importFrom.remindersPath` under `<install>/app/` | Same relative paths under `<state>/` |
    | `<install>/app/logs/failures.log` | `<state>/logs/failures.log` |
    | `<install>/app/input`, `<install>/app/output` workspace contents | `<workspace>/input`, `<workspace>/output` |
    | Future lessons exports formerly in `<install>/app/output` | `<state>/output` (not the products mount; agent cannot see it by default) |
