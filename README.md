@@ -157,10 +157,12 @@ requirement answers.
 | `cook.packageVersion` | The version from cook's `package.json`, not a source revision. |
 | `recipe` | The root recipe path or URL and SHA-256 of its loaded UTF-8 JSON, before validation or substitution. Programmatic plans without loaded text use canonical recipe JSON. |
 | `connectomeHost`, `components` | Git URL/ref and full commit SHA when known. Host installs record checkout HEADs; unpinned Docker refs may have no commit. Host sibling copies have `kind: "copy"` and no commit. npm entries record the declared `spec`; registry specs also get `name` and an exact `version` if declared. No npm lookup is performed and no `integrity` is recorded. |
-| `build.dir` | Absolute output directory. |
+| `build.dir` | Absolute output directory (the runtime root in a split install). |
+| `layout` | Split installs only: the declared roots and connector-state bindings. Informational for external readers; Cook also checks this declaration on reconcile. |
+| `state.path` | Split installs only, informational: absolute path to the host state root. |
 | `requirements` | Requirement `name`, `envName`, and `origin`; no values. |
 | `referencedVariables` | Sorted, unique names, including defaulted and nonsecret variables, provider alternatives, build/sidecar secrets and credential-file overrides (or `path#field`). Not a list of required credentials. |
-| `outputs` | Generated or preserved output paths and numeric permission bits. Declared public outputs include the SHA-256 of the bytes cook generated before writing; `.env`, credential/secret files and rendered templates get mode only. Sensitive paths take precedence when declarations overlap. |
+| `outputs` | Generated or preserved output paths and numeric permission bits. Each `outputs[].path` is relative to `build.dir`; under `--layout`, config-root outputs start with `../` (for example, `../config/recipes/recipe.json` and `../config/.env` for sibling roots). Declared public outputs include the SHA-256 of the bytes cook generated before writing; `.env`, credential/secret files and rendered templates get mode only. Sensitive paths take precedence when declarations overlap. |
 | `backend`, `launch`, `engines`, `hostDependencies`, `incomplete` | Launch hints (including `launch.userUnit` when selected) and host install safeguards. |
 
 The new inventory fields don't control clone reuse or launch, verify disk
@@ -180,8 +182,9 @@ pre-seeded one. See the [lifecycle RFC](docs/rfc/cook-lifecycle-and-lock-v2.md).
   reinstalls from scratch, replacing existing checkouts including `app/`.
   Don't run an older cook against a v2 install.
 - Cook publishes locks by atomic rename from a same-directory temporary file.
-  New locks honor the umask; rewrites preserve an existing regular lock's
-  permission bits.
+  In the default layout, new locks honor the umask and rewrites preserve an
+  existing regular lock's permission bits. Split-layout locks are always
+  `0600`, including incomplete markers.
 - A v2-capable cook refuses to reconcile an unreadable or unsupported host
   lock (exit 2). Restore a known-good lock or choose a fresh `--out` directory.
   Before moving a damaged lock aside to reinstall in place, back up the
@@ -208,8 +211,9 @@ pre-seeded one. See the [lifecycle RFC](docs/rfc/cook-lifecycle-and-lock-v2.md).
 
 A recipe tree whose agents all explicitly set `agent.provider` to `openai-codex` needs no implicit Anthropic credential. Trees containing an Anthropic agent, an omitted provider (which defaults to Anthropic), or an unknown provider retain the Anthropic requirement: either `ANTHROPIC_API_KEY` (a standard API key from [console.anthropic.com](https://console.anthropic.com/)) or `ANTHROPIC_AUTH_TOKEN` (a long-lived OAuth bearer token, sent by connectome-host as `Authorization: Bearer` instead of `x-api-key`). Cook's prompts, generated `.env.example`, and missing-value checks accept either — press Enter at the `ANTHROPIC_API_KEY` prompt to be offered the auth-token alternative. If both are set, connectome-host prefers the auth token. For every provider, when a recipe explicitly substitutes `${ANTHROPIC_API_KEY}` (or `${ANTHROPIC_AUTH_TOKEN}`) without a default, that exact name is required — connectome-host errors at startup on a missing `${VAR}` — so the other credential can't stand in for it. Default-valued references remain optional in Codex-only trees. Cook does not configure Codex authentication.
 
-Host installs: [operator-selected engine preflight](docs/host-engines.md) and
-[static systemd user-unit export](docs/host-user-unit.md).
+Host installs: [operator-selected engine preflight](docs/host-engines.md),
+[static systemd user-unit export](docs/host-user-unit.md) and
+[opt-in split layout and manual handoff](docs/host-layout.md).
 
 ## What gets generated
 

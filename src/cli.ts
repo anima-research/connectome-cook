@@ -21,6 +21,7 @@ import {
   DEFAULT_CH_REPO_URL,
   runHostBackend,
 } from './backends/host.js';
+import { hostLayout, type HostLayout } from './host-layout.js';
 import { renderUserUnit, validateUserUnit } from './host-unit.js';
 import { pinSources, resolveRemoteRef } from './pin-refs.js';
 import { listTemplates, scaffoldRecipe, type TemplateName } from './init.js';
@@ -176,6 +177,7 @@ ${log.bold('Flags:')}
                          Write templated config files even when \${VAR}
                          references render as empty (default: refuse)
   --env-file <path>      Read variable values from this file before prompting
+  --layout <local-json>  Opt-in split roots (requires --out and selected engines)
   --ch-repo <url>        connectome-host repo (default: ${DEFAULT_CH_REPO_URL})
   --ch-ref <ref>         connectome-host ref (default: ${DEFAULT_CH_REF})
   --bun-path <absolute>  Validate host engines (requires --node-path)
@@ -192,7 +194,7 @@ ${log.bold('Flags:')}
 async function handleInstall(argv: string[]): Promise<number> {
   const flags = mri(argv, {
     boolean: ['help', 'strict', 'yes', 'pin-refs', 'allow-incomplete-templates', 'drop-host-dependencies'],
-    string: ['out', 'env-file', 'ch-repo', 'ch-ref', 'bun-path', 'node-path', 'user-unit', 'host-dependency'],
+    string: ['out', 'env-file', 'ch-repo', 'ch-ref', 'bun-path', 'node-path', 'user-unit', 'host-dependency', 'layout'],
     alias: { h: 'help' },
   });
 
@@ -208,15 +210,30 @@ async function handleInstall(argv: string[]): Promise<number> {
     return 1;
   }
 
+  // Unit syntax errors retain their own diagnostic, even with --layout.
+  if (flags['user-unit'] !== undefined) validateUserUnit(flags['user-unit']);
+
+  let layout: HostLayout | undefined;
+  // Layout flag shape errors must not trigger recipe prompts or source fetches.
+  if (flags.layout !== undefined) {
+    if (typeof flags.layout !== 'string' || !flags.layout.trim()) throw new Error('E_HOST_LAYOUT: --layout requires a nonempty local JSON path');
+    if (!flags['bun-path'] || !flags['node-path']) throw new Error('E_HOST_LAYOUT: --layout requires both --bun-path and --node-path');
+    if (typeof flags.out !== 'string' || !flags.out.trim()) throw new Error('E_HOST_LAYOUT: --layout requires --out');
+    try {
+      const value = JSON.parse(readFileSync(flags.layout, 'utf8'));
+      layout = hostLayout(value, resolve(flags.out));
+    } catch (error) {
+      throw new Error(`E_HOST_LAYOUT: --layout ${flags.layout}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
   // Refuse unit options before recipe resolution can fetch or prompt.
   if (flags['user-unit'] !== undefined) {
-    validateUserUnit(flags['user-unit']);
     if (!flags['bun-path'] || !flags['node-path']) {
       throw new Error('E_HOST_UNIT: --user-unit requires both --bun-path and --node-path');
     }
     // Explicit output paths are known before recipe resolution can prompt.
     // The default is slug-derived and is validated by the host backend.
-    if (flags.out !== undefined) renderUserUnit(resolve(flags.out), flags['user-unit']);
+    if (flags.out !== undefined) renderUserUnit(resolve(flags.out), flags['user-unit'], layout?.state);
   }
 
   const planResult = await resolvePlan(recipePath, {
@@ -257,6 +274,7 @@ async function handleInstall(argv: string[]): Promise<number> {
   );
   const result = await runHostBackend(planResult.plan, {
     installDir,
+    layout,
     userUnit: flags['user-unit'],
     bunPath: flags['bun-path'],
     nodePath: flags['node-path'],
@@ -393,6 +411,7 @@ async function handleRun(argv: string[]): Promise<number> {
     string: ['out', 'env-file', 'image-name'],
     alias: { h: 'help' },
   });
+
   const [target] = runFlags._ as string[];
 
   // Build-affecting flags mean the operator wants a fresh materialization —
@@ -619,9 +638,15 @@ export async function main(argv: string[]): Promise<void> {
   }
 
   const commandArgs = argv.slice(1, argv.indexOf('--') === -1 ? undefined : argv.indexOf('--'));
-  for (const flag of ['--host-dependency', '--drop-host-dependencies']) {
-    if (first !== 'install' && commandArgs.some(arg => arg === flag || arg.startsWith(flag + '='))) {
-      throw new Error(`${flag} is only supported by install`);
+  if (first !== 'install') {
+    // mri treats --no-layout as layout: false; reject it here too.
+    if (commandArgs.some(arg => /^--(?:no-)?layout(?:=|$)/.test(arg))) {
+      throw new Error('E_HOST_LAYOUT: --layout is only supported by install');
+    }
+    for (const flag of ['--host-dependency', '--drop-host-dependencies']) {
+      if (commandArgs.some(arg => arg === flag || arg.startsWith(flag + '='))) {
+        throw new Error(`${flag} is only supported by install`);
+      }
     }
   }
   const handler = SUBCOMMANDS[first];

@@ -194,7 +194,8 @@ export interface RecipeModules {
   retrieval?: boolean | { model?: string; maxInjected?: number };
   /** Loosened from upstream's GateConfig — cook doesn't need its shape. */
   wake?: boolean | Record<string, unknown>;
-  workspace?: boolean | { mounts: RecipeWorkspaceMount[]; configMount?: boolean };
+  workspace?: boolean | { mounts: RecipeWorkspaceMount[]; configMount?: boolean; outsideMounts?: 'read-only' | 'read-write' };
+  setup?: boolean;
   /** Surface typing-indicator activity to MCPL channels while inferring. */
   activity?: boolean | { channels?: string[] };
   /**
