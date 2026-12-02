@@ -1,6 +1,6 @@
 /** Versioned deployment record. Never serialize resolved operator values here. */
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, statSync, lstatSync, fchmodSync, readFileSync, writeFileSync, renameSync, unlinkSync, openSync, closeSync } from 'node:fs';
+import { statSync, lstatSync, fchmodSync, fsyncSync, readFileSync, writeFileSync, renameSync, unlinkSync, openSync, closeSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join, relative, resolve } from 'node:path';
 import type { InstallPlan } from './plan.js';
@@ -8,6 +8,7 @@ import type { McpSource } from './types.js';
 import { deriveRequiredVars } from './prompts.js';
 import { looksLikeSha } from './pin-refs.js';
 import { assertCredentialFreeSourceUrl, sourceLocation } from './source-url.js';
+import { log } from './log.js';
 import pkg from '../package.json' with { type: 'json' };
 
 export const LOCKFILE_NAME = 'connectome.lock';
@@ -246,8 +247,9 @@ export function writeLockfile(dir: string, lock: Lockfile): void {
     writeFileSync(fd, JSON.stringify(safe, null, 2) + '\n');
     // Keep the temp file private while writing; publish with normal lock permissions.
     const previous = lstatSync(path, { throwIfNoEntry: false });
-    const mode = previous?.isFile() ? previous.mode & 0o777 : 0o666 & ~process.umask();
+    const mode = previous?.isFile() ? previous.mode & 0o7777 : 0o666 & ~process.umask();
     fchmodSync(fd, mode);
+    fsyncSync(fd);
     closeSync(fd);
     renameSync(temp, path);
   } catch (err) {
@@ -255,12 +257,33 @@ export function writeLockfile(dir: string, lock: Lockfile): void {
     try { unlinkSync(temp); } catch { /* Preserve the original failure. */ }
     throw err;
   }
+
+  // The lock is already published. A directory sync failure must not roll back the install.
+  try {
+    const directoryFd = openSync(dir, 'r');
+    try {
+      fsyncSync(directoryFd);
+    } finally {
+      closeSync(directoryFd);
+    }
+  } catch (err) {
+    if (!['EINVAL', 'EISDIR', 'EPERM'].includes((err as NodeJS.ErrnoException).code ?? '')) {
+      log.warn(`${path}: lock published, but crash durability is uncertain: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
 }
 
 export function readLockfile(dir: string): Lockfile | null {
   const path = join(dir, LOCKFILE_NAME);
-  if (!existsSync(path)) return null;
-  const raw = JSON.parse(readFileSync(path, 'utf-8')) as { version: unknown };
+  let content: string;
+  try {
+    content = readFileSync(path, 'utf-8');
+  } catch (err) {
+    // A dangling symlink is an unreadable lock, not a missing lock.
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT' && !lstatSync(path, { throwIfNoEntry: false })) return null;
+    throw err;
+  }
+  const raw = JSON.parse(content) as { version: unknown };
   if (raw.version !== 1 && raw.version !== 2) {
     throw new Error(`${path}: unsupported lockfile version ${String(raw.version)}`);
   }

@@ -179,13 +179,19 @@ pre-seeded one. See the [lifecycle RFC](docs/rfc/cook-lifecycle-and-lock-v2.md).
 - Cook versions before lock v2 treat a v2 lock as unreadable and `cook install`
   reinstalls from scratch, replacing existing checkouts including `app/`.
   Don't run an older cook against a v2 install.
-- Cook publishes locks by atomic rename from a same-directory temporary file.
-  New locks honor the umask; rewrites preserve an existing regular lock's
-  permission bits.
+- Cook syncs a same-directory temporary file before publishing it by atomic rename,
+  then syncs the directory where supported. Unexpected directory sync failures
+  warn about crash durability without undoing publication. New locks honor the
+  umask; rewrites preserve an existing regular lock's mode, not its ownership,
+  ACLs, or extended attributes.
 - A v2-capable cook refuses to reconcile an unreadable or unsupported host
   lock (exit 2). Restore a known-good lock or choose a fresh `--out` directory.
   Before moving a damaged lock aside to reinstall in place, back up the
-  install and recover the original `--host-dependency` inputs.
+  install and recover the original `--host-dependency` inputs. Reinstalling
+  without a lock can replace existing checkouts, including `app/`.
+- A dangling lock symlink is unreadable, not absent: `cook install` refuses
+  to reconcile it and `cook run` won't use it as a reason to build.
+  An explicit `cook build` regenerates the Docker lock without reading the old one.
 
 ### Templates
 
