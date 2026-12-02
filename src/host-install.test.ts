@@ -108,7 +108,7 @@ describe('planHostActions', () => {
     const actions = planHostActions(plan, OPTIONS);
     expect(actions.clones[0]!.role).toBe('connectome-host');
     expect(actions.clones[0]!.target).toBe(join(OPTIONS.installDir, 'app'));
-    expect(actions.clones[0]!.buildCommand).toBe('bun install');
+    expect(actions.clones[0]!.buildCommand).toBe('bun install --ignore-scripts');
     expect(actions.clones[1]!.target).toBe(join(OPTIONS.installDir, 'zulip_mcp'));
   });
 
@@ -252,7 +252,7 @@ describe('isSatisfiedByLock', () => {
     ...over,
   });
   const mkAction = (over: Partial<CloneAction> = {}): CloneAction => ({
-    key: 'https://x/y.git@main', role: 'mcp', url: 'https://x/y.git',
+    key: 'https://x/y.git@main', role: 'mcp', location: 'mcpServers.comp.source.url', url: 'https://x/y.git',
     ref: 'main', target: dir, buildCommand: 'npm install', ...over,
   });
 
@@ -271,7 +271,7 @@ describe('isSatisfiedByLock', () => {
 
   test('a --pin-refs commit change forces a re-clone (connectome-host)', () => {
     const ch = mkAction({
-      key: 'connectome-host', role: 'connectome-host',
+      key: 'connectome-host', role: 'connectome-host', location: '--ch-repo',
       url: 'https://x/ch.git', buildCommand: 'bun install',
     });
     expect(isSatisfiedByLock(ch, mkLock())).toBe(true);
