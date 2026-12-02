@@ -37,16 +37,17 @@ function fixture(recipeName = 'recipe.json') {
   const gitLog = join(dir, 'git-log');
   const npmLog = join(dir, 'npm-log');
   const dockerLog = join(dir, 'docker-log');
+  // Git's filtered environment cannot carry test-only switches.
+  const missingHead = join(dir, 'missing-head');
   writeFileSync(join(bin, 'git'), `#!${process.execPath}
-import { appendFileSync, mkdirSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync } from 'node:fs';
 const args = process.argv.slice(2);
 appendFileSync(${JSON.stringify(gitLog)}, JSON.stringify(args) + '\\n');
-if (args[0] === 'ls-remote') console.log(process.env.TEST_SHA + '\\t' + args[2]);
-if (args[0] === 'rev-parse' && args[1] === '--local-env-vars') { console.log('GIT_DIR\\nGIT_WORK_TREE\\nGIT_INDEX_FILE'); process.exit(0); }
+if (args[0] === 'ls-remote') console.log('${SHA}\\t' + args[2]);
 if (args[0] === 'rev-parse') {
   if (process.env.GIT_DIR || process.env.GIT_WORK_TREE || process.env.GIT_INDEX_FILE) process.exit(99);
-  if (process.env.TEST_MISSING_HEAD) process.exit(1);
-  console.log(process.env.TEST_SHA);
+  if (existsSync(${JSON.stringify(missingHead)})) process.exit(1);
+  console.log('${SHA}');
 }
 if (args[0] === 'clone') mkdirSync(args[2], { recursive: true });
 `, { mode: 0o755 });
@@ -71,7 +72,6 @@ if (args[0] === 'clone') mkdirSync(args[2], { recursive: true });
   const canary = 'synthetic-private-answer';
   const env = {
     PATH: `${bin}:${process.env.PATH}`, HOME: dir, NO_UPDATE_NOTIFIER: '1',
-    TEST_SHA: SHA,
     ANTHROPIC_API_KEY: canary, ODD_ANSWER: canary, CRED_TOKEN: canary, SIDECAR_SECRET: canary,
   };
   const cli = (args: string[], extra: Record<string, string> = {}, preload?: string) => spawnSync(process.execPath, [
@@ -82,7 +82,7 @@ if (args[0] === 'clone') mkdirSync(args[2], { recursive: true });
     '--out', out, '--no-prompts', '--yes', ...(pin ? ['--pin-refs'] : []),
   ], { env: { ...env, ...extra }, encoding: 'utf8' });
   const lock = () => readLockfile(out) as LockfileV2;
-  return { dir, recipe, out, run, lock, canary, gitLog, npmLog, dockerLog, cli };
+  return { dir, recipe, out, run, lock, canary, gitLog, npmLog, dockerLog, cli, missingHead };
 }
 
 for (const backend of ['docker', 'host'] as const) {
@@ -650,7 +650,8 @@ test('host missing HEAD refuses both initial install and reconcile with exit 3',
     const f = fixture();
     if (reconcile) expect(f.run('host').status).toBe(0);
     const before = existsSync(join(f.out, 'connectome.lock')) ? readFileSync(join(f.out, 'connectome.lock'), 'utf8') : null;
-    expect(f.run('host', { TEST_MISSING_HEAD: '1' }, false).status).toBe(3);
+    writeFileSync(f.missingHead, '');
+    expect(f.run('host', {}, false).status).toBe(3);
     expect(existsSync(join(f.out, 'connectome.lock')) ? readFileSync(join(f.out, 'connectome.lock'), 'utf8') : null).toBe(before);
   }
 });
