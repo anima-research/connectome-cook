@@ -14,6 +14,8 @@ import { walkRecipe } from './walker.js';
 import { detectSources } from './source-detector.js';
 import { detectExtensions } from './extension-detector.js';
 import { collectEnvVars } from './env-collector.js';
+import { generateOverlays } from './generators/overlay.js';
+import { checkRecipe } from './check-report.js';
 import { resolvePlan } from './plan.js';
 import { runDockerBackend, type BuildResult } from './backends/docker.js';
 import {
@@ -77,8 +79,8 @@ ${log.bold('Usage:')}
   cook check <recipe-path-or-url> [flags]
 
 ${log.bold('Flags:')}
-  --strict               Fail if any MCP server lacks a \`source\` block
-  --json                 Machine-readable report (TODO)
+  --strict               Fail if any MCP server lacks a \`source\` block or overlay rewrite is ambiguous
+  --json                 Machine-readable JSON report on stdout
   --help, -h             Show this message
 `;
 
@@ -459,7 +461,9 @@ async function handleCheck(argv: string[]): Promise<number> {
   }
 
   if (flags.json) {
-    log.warn('--json: not yet implemented; printing human-readable report');
+    const report = await checkRecipe(recipePath, { strict: !!flags.strict });
+    process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+    return report.ok ? 0 : 2;
   }
 
   let walks;
@@ -527,6 +531,27 @@ async function handleCheck(argv: string[]): Promise<number> {
     const sites = v.usedIn.map((u) => `${u.recipePath.split('/').pop()}:${u.jsonPath}`).join('\n        ');
     process.stdout.write(`    ${log.bold(v.name)}\n        ${sites}\n`);
   }
+
+  let overlays;
+  try {
+    log.step(`checking overlays (${flags.strict ? 'strict' : 'non-strict'})`);
+    overlays = generateOverlays({
+      walks,
+      sources: [...sources, ...detectedExts.gitExtensions],
+      localExtensions: detectedExts.localExtensions,
+      envVars,
+      options: {
+        outDir: '',
+        noPrompts: true,
+        strict: !!flags.strict,
+        pinRefs: false,
+      },
+    });
+  } catch (err) {
+    log.error(err instanceof Error ? err.message : String(err));
+    return 2;
+  }
+  log.success(`computed ${overlays.size} recipe overlay${overlays.size === 1 ? '' : 's'}`);
 
   return 0;
 }
