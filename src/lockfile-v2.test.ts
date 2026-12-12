@@ -7,6 +7,9 @@ import { resolvePlan } from './plan.js';
 import { spawnSync } from 'node:child_process';
 import { fullCommit, outputRecords, sha256, writeLockfile, type LockfileV2, readLockfile } from './lockfile.js';
 
+// The released version changes with every `npm version`: read it, don't pin it.
+const PACKAGE_VERSION = (JSON.parse(readFileSync(resolve('package.json'), 'utf8')) as { version: string }).version;
+
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 const SHA = 'a'.repeat(40);
@@ -275,7 +278,7 @@ for (const backend of ['docker', 'host'] as const) {
     expect(first.status).toBe(0);
     const lock = f.lock();
     expect(lock.version).toBe(2);
-    expect(lock.cook.packageVersion).toBe('0.0.1');
+    expect(lock.cook.packageVersion).toBe(PACKAGE_VERSION);
     expect(lock.recipe).toEqual({ path: f.recipe, sha256: sha256(readFileSync(f.recipe)) });
     expect(lock.connectomeHost.commit).toBe(SHA);
     expect(lock.components.find(c => c.kind === 'git')?.commit).toBe(SHA);
@@ -698,7 +701,7 @@ test('referenced variables include defaults, ordinary names and both alternative
     expect(f.lock().referencedVariables).toContain(name);
   }
   expect(f.lock()).not.toHaveProperty('credentials');
-  expect(f.lock().cook).toEqual({ packageVersion: '0.0.1' });
+  expect(f.lock().cook).toEqual({ packageVersion: PACKAGE_VERSION });
   expect(f.lock().build).not.toHaveProperty('id');
 });
 

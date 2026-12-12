@@ -5,6 +5,9 @@ import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import * as selected from './host-engines.js';
 
+// The released version changes with every `npm version`: read it, don't pin it.
+const PACKAGE_VERSION = (JSON.parse(readFileSync(resolve('package.json'), 'utf8')) as { version: string }).version;
+
 let dir: string, repo: string, bun: string, node: string, out: string, recipe: string;
 const cleanups: Array<() => void> = [];
 function script(path: string, body: string) { writeFileSync(path, '#!/bin/sh\n' + body + '\n'); chmodSync(path, 0o755); }
@@ -85,7 +88,7 @@ test('R1 lazy loading: source CLI works with pre-PR node_modules and no semver',
     symlinkSync(resolve('node_modules', dep), join(modules, dep));
   }
   const result = spawnSync(process.execPath, [join(checkout, 'bin/cook'), '--version'], { encoding: 'utf8', env: { ...process.env, NODE_PATH: '' } });
-  expect(result.status).toBe(0); expect(result.stdout).toContain('connectome-cook 0.0.1');
+  expect(result.status).toBe(0); expect(result.stdout).toContain(`connectome-cook ${PACKAGE_VERSION}`);
 });
 
 for (const initial of [false, true]) test(`R1 reuse: transition ${initial ? 'selected to legacy' : 'legacy to selected'} rebuilds host and MCP`, () => {
