@@ -35,8 +35,9 @@ jobs:
             echo "::error::Tag ${GITHUB_REF_NAME} doesn't match package.json's version ${pkg}. Cut releases with 'npm version' (see CONTRIBUTING.md)."
             exit 1
           fi
-          esc=$(printf '%s' "$ver" | sed 's/[.]/\\./g')
-          if ! grep -Eq "^## ${esc}([^0-9]|$)" CHANGELOG.md; then
+          # The heading's version is matched whole, as the notes step reads
+          # it: '## 0.1.0-rc.1 — …' is not a section for v0.1.0.
+          if ! awk -v ver="$ver" '/^## / && $2 == ver { found = 1 } END { exit !found }' CHANGELOG.md; then
             echo "::error::CHANGELOG.md has no '## ${ver}' section for tag ${GITHUB_REF_NAME}. Cut releases with 'npm version', which writes it (see CONTRIBUTING.md)."
             exit 1
           fi
@@ -95,9 +96,11 @@ jobs:
           # prerelease, so it doesn't become the repository's latest release.
           pre=""
           case "$ver" in *-*) pre="--prerelease" ;; esac
+          # An existing release is left alone: its notes may have been
+          # corrected by hand since, and a re-run would overwrite them.
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release edit "$GITHUB_REF_NAME" --notes-file notes.md $pre
-          else
-            gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" \
-              --notes-file notes.md --verify-tag $pre
+            echo "::notice::Release ${GITHUB_REF_NAME} already exists; left as it is."
+            exit 0
           fi
+          gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" \
+            --notes-file notes.md --verify-tag $pre

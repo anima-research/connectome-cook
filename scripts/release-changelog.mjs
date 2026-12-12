@@ -8,6 +8,10 @@
 // `## X.Y.Z — YYYY-MM-DD` section, deletes the consumed fragments, and
 // leaves a fresh empty `## Unreleased` above it. Refuses to release when
 // there is nothing to release, or when the input's shape is ambiguous.
+//
+// With `--check` it validates the pending fragments and the changelog's
+// shape and writes nothing, so CI refuses a malformed fragment on the pull
+// request that adds it rather than at the release that would fold it.
 import {
   existsSync,
   readdirSync,
@@ -42,6 +46,8 @@ const fail = (msg) => {
 // thematic breaks are refused wherever they appear — at top level a '## '
 // line would splice a fake section boundary into the released changelog,
 // and as item content ('- ## x', '  ## x') they still render as headings.
+// A fenced code block inside an item (its fences and its lines indented as
+// continuation lines) is exempt: a '# comment' or '---' there is code.
 const isBulletStart = (l) => /^[-*] /.test(l);
 const isContinuation = (l) => /^ {2,}\S/.test(l);
 const itemContent = (l) => l.replace(/^\s*(?:[-*]\s+)?/, "");
@@ -49,6 +55,38 @@ const isHeading = (s) => /^#{1,6}(\s|$)/.test(s);
 // Thematic breaks may carry interior whitespace ('- - -', '* * *').
 const isRule = (s) => /^([-*_=])(\s*\1){2,}\s*$/.test(s);
 const isBlockConstruct = (l) => isRule(l.trim()) || isHeading(itemContent(l));
+const fenceOpen = (l) => l.match(/^ {2,}(`{3,}|~{3,})/)?.[1] ?? null;
+const closesFence = (l, fence) => {
+  const t = l.trim();
+  return t.length >= fence.length && t === fence[0].repeat(t.length);
+};
+
+/** Why a fragment's body is refused, or null when it is well-formed. */
+function fragmentProblem(body) {
+  const grammar =
+    "a fragment is one or more markdown bullets ('- …'; continuation lines " +
+    "indented two spaces; no headings or rules outside a fenced code block)";
+  let fence = null;
+  for (const l of body.split("\n")) {
+    if (l.trim() === "") continue;
+    if (fence !== null) {
+      if (!isContinuation(l)) {
+        return `${grammar} — a fenced code block's lines are indented with its item; offending line: '${l}'.`;
+      }
+      if (closesFence(l, fence)) fence = null;
+      continue;
+    }
+    if (!(isBulletStart(l) || isContinuation(l))) return `${grammar} — offending line: '${l}'.`;
+    const opened = fenceOpen(l);
+    if (opened !== null) {
+      fence = opened;
+      continue;
+    }
+    if (isBlockConstruct(l)) return `${grammar} — offending line: '${l}'.`;
+  }
+  if (fence !== null) return `a fenced code block ('${fence}') is never closed.`;
+  return null;
+}
 
 // The directory is scanned fail-closed: anything that is not README.md or
 // a well-formed fragment file aborts the release, so an entry can never be
@@ -79,20 +117,8 @@ function collectFragments() {
     }
     const body = readFileSync(join(FRAGMENT_DIR, name), "utf8").trim();
     if (!body) fail(`${FRAGMENT_DIR}/${name}: empty fragment.`);
-    const offending = body
-      .split("\n")
-      .find(
-        (l) =>
-          l.trim() !== "" &&
-          (!(isBulletStart(l) || isContinuation(l)) || isBlockConstruct(l)),
-      );
-    if (offending !== undefined) {
-      fail(
-        `${FRAGMENT_DIR}/${name}: a fragment is one or more markdown bullets ` +
-          "('- …'; continuation lines indented two spaces; no headings or " +
-          `rules) — offending line: '${offending}'.`,
-      );
-    }
+    const problem = fragmentProblem(body);
+    if (problem !== null) fail(`${FRAGMENT_DIR}/${name}: ${problem}`);
     fragments.push({ name, category: m[1], body });
   }
   return fragments;
@@ -141,6 +167,7 @@ function mergeFragments(body, frags) {
 }
 
 function main() {
+  const check = process.argv.includes("--check");
   const { version } = JSON.parse(readFileSync("package.json", "utf8"));
   const text = readFileSync(CHANGELOG, "utf8");
   const fragments = collectFragments();
@@ -161,8 +188,18 @@ function main() {
   }
   const [header] = headings;
 
+  if (check) {
+    console.log(
+      `${fragments.length} pending fragment(s) in ${FRAGMENT_DIR}/ well-formed; ` +
+        `${CHANGELOG} has one '## Unreleased' section.`,
+    );
+    return;
+  }
+
+  // The heading's version is matched whole: '## 0.1.0-rc.1 — …' is not a
+  // '## 0.1.0' section, so a prerelease doesn't block its final release.
   const escaped = version.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  if (new RegExp(`^## ${escaped}([^0-9]|$)`, "m").test(text)) {
+  if (new RegExp(`^## ${escaped}(\\s|$)`, "m").test(text)) {
     fail(`a '## ${version}' section already exists.`);
   }
 
@@ -183,12 +220,16 @@ function main() {
   // would hit the first *substring* occurrence, which is not necessarily the
   // heading the regex matched (an inline mention of `## Unreleased` in prose
   // comes first) and would inject the version heading into the wrong place.
-  const date = new Date().toISOString().slice(0, 10);
+  // The date where the release is cut, not UTC's.
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, "0");
+  const date = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  // No blank line at the end of the file when this is its last section.
   writeFileSync(
     CHANGELOG,
     text.slice(0, header.index) +
-      `## Unreleased\n\n## ${version} — ${date}\n\n${merged}\n\n` +
-      rest,
+      `## Unreleased\n\n## ${version} — ${date}\n\n${merged}\n` +
+      (rest ? `\n${rest}` : ""),
   );
   for (const f of fragments) unlinkSync(join(FRAGMENT_DIR, f.name));
   console.log(

@@ -2,7 +2,7 @@
 // real script in a throwaway directory, so assembly, validation, and the
 // deletion of consumed fragments are all exercised exactly as `npm version`
 // would run them. The script runs under node, as npm's hook runs it.
-import { test } from "bun:test";
+import { afterAll, test } from "bun:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
@@ -10,6 +10,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -37,8 +38,14 @@ const BASE_CHANGELOG = [
 
 type Fixture = { version?: string; changelog?: string; fragments?: Record<string, string> };
 
+const dirs: string[] = [];
+afterAll(() => {
+  for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+});
+
 function setup(f: Fixture) {
   const dir = mkdtempSync(join(tmpdir(), "release-changelog-"));
+  dirs.push(dir);
   writeFileSync(
     join(dir, "package.json"),
     JSON.stringify({ name: "fixture", version: f.version ?? "1.1.0" }),
@@ -54,9 +61,9 @@ function setup(f: Fixture) {
   return dir;
 }
 
-function run(dir: string) {
+function run(dir: string, args: string[] = []) {
   try {
-    const stdout = execFileSync("node", [SCRIPT], {
+    const stdout = execFileSync("node", [SCRIPT, ...args], {
       cwd: dir,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
@@ -163,6 +170,57 @@ test("accepts bullet content that merely resembles headings or rules", () => {
   assert.equal(section(changelog(dir), "1.1.0"), `### Fixed\n\n${body.trim()}`);
 });
 
+test("a prerelease doesn't block its final release", () => {
+  const dir = setup({ version: "1.1.0-rc.1", fragments: { "a.fixed.md": "- In the rc.\n" } });
+  assert.equal(run(dir).status, 0);
+  writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "fixture", version: "1.1.0" }));
+  writeFileSync(join(dir, "changelog.d", "b.fixed.md"), "- After the rc.\n");
+  const r = run(dir);
+  assert.equal(r.status, 0, r.stderr);
+  const text = changelog(dir);
+  assert.equal(section(text, "1.1.0"), "### Fixed\n\n- After the rc.");
+  assert.equal(section(text, "1.1.0-rc.1"), "### Fixed\n\n- In the rc.");
+  assert.match(run(dir).stderr, /'## 1\.1\.0' section already exists/, "the final itself still can't be cut twice");
+});
+
+test("accepts a fenced code block inside an item, comments and rules included", () => {
+  const body = "- **Operators:** migrate with:\n\n  ```bash\n  # re-cook the bundle\n  cook build r.json\n  ---\n  ```\n";
+  const dir = setup({ fragments: { "m.breaking.md": body } });
+  const r = run(dir);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(section(changelog(dir), "1.1.0"), `### Breaking\n\n${body.trim()}`);
+});
+
+test("leaves no blank line at the end of the file when the cut section is the last", () => {
+  const dir = setup({ changelog: "# Changelog\n\n## Unreleased\n", fragments: { "a.fixed.md": "- x\n" } });
+  assert.equal(run(dir).status, 0);
+  assert.match(changelog(dir), /\n- x\n$/);
+});
+
+test("--check accepts well-formed fragments, and none, and writes nothing", () => {
+  for (const fragments of [{ "a.fixed.md": "- x\n" }, {}] as Record<string, string>[]) {
+    const dir = setup({ fragments });
+    const before = { changelog: changelog(dir), pending: pending(dir) };
+    const r = run(dir, ["--check"]);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(changelog(dir), before.changelog);
+    assert.deepEqual(pending(dir), before.pending);
+  }
+});
+
+test("--check refuses what the release would refuse", () => {
+  const cases: [Fixture, RegExp][] = [
+    [{ fragments: { "p.fixed.md": "prose only\n" } }, /offending line: 'prose only'/],
+    [{ fragments: { "oops.md": "- x\n" } }, /unrecognized file/],
+    [{ changelog: BASE_CHANGELOG + "\n## Unreleased\n" }, /2 '## Unreleased' headings/],
+  ];
+  for (const [fixture, message] of cases) {
+    const r = run(setup(fixture), ["--check"]);
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, message);
+  }
+});
+
 const refusals: [string, Fixture, RegExp][] = [
   ["nothing to release", {}, /nothing to release as 1\.1\.0/],
   ["duplicate version section", { version: "1.0.0", fragments: { "a.fixed.md": "- x\n" } }, /'## 1\.0\.0' section already exists/],
@@ -181,6 +239,9 @@ const refusals: [string, Fixture, RegExp][] = [
   ["heading as bullet content", { fragments: { "h.fixed.md": "- ## 9.9.9 — embedded heading\n" } }, /offending line: '- ## 9\.9\.9 — embedded heading'/],
   ["heading as nested bullet content", { fragments: { "h.fixed.md": "- ok\n  - ### nested heading\n" } }, /offending line: '  - ### nested heading'/],
   ["tab-indented continuation", { fragments: { "t.fixed.md": "- ok\n\tcontinued\n" } }, /offending line: '\tcontinued'/],
+  ["heading after a closed code block", { fragments: { "h.fixed.md": "- ok\n  ```\n  # code\n  ```\n  ## 9.9.9 — fake\n" } }, /offending line: '  ## 9\.9\.9 — fake'/],
+  ["unclosed code block", { fragments: { "f.fixed.md": "- ok\n  ```bash\n  # code\n" } }, /fenced code block \('```'\) is never closed/],
+  ["unindented line in a code block", { fragments: { "f.fixed.md": "- ok\n  ```\n## 9.9.9 — fake\n  ```\n" } }, /offending line: '## 9\.9\.9 — fake'/],
   ["no Unreleased heading", { changelog: "# Changelog\n\n## 1.0.0 — 2026-01-01\n\n- x\n", fragments: { "a.fixed.md": "- x\n" } }, /no '## Unreleased' section/],
   ["two Unreleased headings", { changelog: BASE_CHANGELOG + "\n## Unreleased\n\n- stranded\n", fragments: { "a.fixed.md": "- x\n" } }, /2 '## Unreleased' headings/],
 ];

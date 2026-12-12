@@ -14,8 +14,10 @@ misplaced entry fails the release loudly instead of being left out.
 **Content:** one or more markdown bullets, exactly as they should appear in
 `CHANGELOG.md`. Continuation lines indent two spaces (nested bullets are
 fine); headings and horizontal rules are refused even when indented, since a
-heading inside a fragment would corrupt the section structure:
-
+heading inside a fragment would corrupt the section structure. A fenced code
+block inside a bullet is fine, with its fences and lines indented like any
+continuation line. CI checks every pending fragment on each pull request
+(`node scripts/release-changelog.mjs --check`).
 
 ```markdown
 - `cook check --json` prints the validation report as JSON (#21).

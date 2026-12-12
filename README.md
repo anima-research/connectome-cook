@@ -282,7 +282,7 @@ connectome-cook/
 - **Recipe repos** declare what to run, not how to deploy it.
 - **connectome-cook** is the bridge: takes any recipe, emits a deployable artifact bundle. Versioned and released independently.
 
-## Future home
+## Home and releases
 
 It lives in anima-research alongside connectome-host, and is released on its own schedule (see [CONTRIBUTING.md](CONTRIBUTING.md#releases)).
 

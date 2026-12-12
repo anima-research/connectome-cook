@@ -88,13 +88,16 @@ a shared `## Unreleased` section.
   file directly in `changelog.d/`, containing one or more markdown bullets
   (`- …`) written exactly as they should appear in `CHANGELOG.md`:
   continuation lines indent two spaces, nested bullets are fine, headings
-  and horizontal rules are refused. The slug just has to be unique among
+  and horizontal rules are refused, except inside a fenced code block
+  indented with its bullet (a migration snippet, say). The slug just has to be unique among
   pending fragments and filesystem-safe — the PR number works, and so does
   the branch name with `/` replaced by `-`. The release script scans the
   directory fail-closed: a subdirectory, an unrecognized category suffix, or
   any other stray file aborts the release rather than silently stranding an
-  entry. See [`changelog.d/README.md`](changelog.d/README.md) for an
-  example.
+  entry. CI runs the same checks on every pull request and push to `main`
+  (`node scripts/release-changelog.mjs --check`), so a malformed fragment
+  fails on the change that adds it. See
+  [`changelog.d/README.md`](changelog.d/README.md) for an example.
 - **The fragment lands with the change** — same commit, or at least the same
   PR. This binds direct pushes to `main` just as much as PRs. On PRs, CI
   enforces it softly: touching `src/` or `bin/` without adding a fragment
@@ -131,7 +134,8 @@ git push --follow-tags               # the release commit and its tag
 
 - `npm version` runs the `version` hook (`scripts/release-changelog.mjs`,
   under node), which folds the pending fragments plus any entries filed
-  directly under `Unreleased` into `## X.Y.Z — YYYY-MM-DD` (subsections in
+  directly under `Unreleased` into `## X.Y.Z — YYYY-MM-DD`, dated where the
+  release is cut (subsections in
   `### Breaking` / `### Added` / `### Changed` / `### Fixed` order), deletes
   the consumed fragments, keeps a fresh empty `Unreleased` above, and
   refuses to release when there is nothing to release. npm then commits
@@ -144,9 +148,11 @@ git push --follow-tags               # the release commit and its tag
   changelog section, or isn't on `main`; typechecks and runs the suite; and
   then creates the GitHub release with that changelog section as its notes.
   A version with a prerelease part (`0.2.0-rc.1`) is marked as a
-  prerelease. The notes come from the tagged commit's `CHANGELOG.md`, so
-  to correct a release's notes afterwards, edit the release on GitHub (and
-  fix the changelog on `main` for the record).
+  prerelease, and a final version can follow its prereleases
+  (`0.2.0-rc.1`, then `0.2.0`). To correct a release's notes afterwards,
+  edit the release on GitHub (and fix the changelog on `main` for the
+  record): the workflow leaves an existing release alone, so re-running it
+  doesn't overwrite the edit.
 - When the workflow fails on a tag, no release exists yet. Re-run it if the
   failure was a blip; if the tagged commit itself is broken, fix `main` and
   release the next patch rather than moving the tag.
