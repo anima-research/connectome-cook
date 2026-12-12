@@ -11,6 +11,8 @@ contents see `git log`.
 
 ## Unreleased
 
+## 0.1.1 — 2026-12-12
+
 ### Fixed
 
 - The first GitHub release is 0.1.1. The `v0.1.0` tag exists but has no
