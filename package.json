@@ -11,7 +11,8 @@
     "dev": "bun bin/cook",
     "build": "tsc",
     "test": "bun test",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "version": "node scripts/release-changelog.mjs && git add CHANGELOG.md changelog.d"
   },
   "files": [
     "bin",

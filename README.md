@@ -11,11 +11,17 @@ The pipeline is split in two: a backend-agnostic *resolution* step (walk the rec
 For now, clone + run via Bun:
 
 ```bash
-git clone https://github.com/Tengro/connectome-cook.git
+git clone https://github.com/anima-research/connectome-cook.git
 cd connectome-cook
 bun install
 ./bin/cook --help
 ```
+
+`main` is the development line. To pin a release, clone at its tag
+(`git clone --branch vX.Y.Z …`): the
+[releases page](https://github.com/anima-research/connectome-cook/releases)
+lists them, with each version's [changelog](CHANGELOG.md) section as its
+notes.
 
 (npm publish + the standalone `cook` binary are tracked under Phase 4 polish; for now the bin shim runs Bun-on-source directly.)
 
@@ -276,9 +282,9 @@ connectome-cook/
 - **Recipe repos** declare what to run, not how to deploy it.
 - **connectome-cook** is the bridge: takes any recipe, emits a deployable artifact bundle. Versioned and released independently.
 
-## Future home
+## Home and releases
 
-For now this lives in @Tengro's namespace. Once the CLI is meaningfully battle-tested against richer recipe trees (multi-source, BuildKit secrets, mixed install patterns), it'll be handed off to anima-research alongside connectome-host.
+It lives in anima-research alongside connectome-host, and is released on its own schedule (see [CONTRIBUTING.md](CONTRIBUTING.md#releases)).
 
 Host installs: [hash-pinned local dependency inputs](docs/host-dependency.md).
 With `--host-dependency`, nested npm overrides (even unrelated ones) refuse
