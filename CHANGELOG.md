@@ -11,6 +11,8 @@ contents see `git log`.
 
 ## Unreleased
 
+## 0.1.0 — 2026-12-12
+
 ### Added
 
 - Tagged releases: each `vX.Y.Z` tag has a

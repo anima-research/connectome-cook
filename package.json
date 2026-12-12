@@ -1,6 +1,6 @@
 {
   "name": "connectome-cook",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "description": "Recipes in, Docker images out. CLI that takes a connectome-host recipe and cooks it into a deployable Docker artifact bundle.",
   "type": "module",
   "bin": {
