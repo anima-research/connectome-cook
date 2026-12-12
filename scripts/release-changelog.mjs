@@ -161,7 +161,7 @@ function main() {
   }
   const [header] = headings;
 
-  const escaped = version.replace(/[.]/g, "\\.");
+  const escaped = version.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   if (new RegExp(`^## ${escaped}([^0-9]|$)`, "m").test(text)) {
     fail(`a '## ${version}' section already exists.`);
   }
