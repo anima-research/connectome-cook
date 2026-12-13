@@ -11,7 +11,7 @@ import { applyHostDependencies, assertHostDependencyReinstall, parseHostDependen
  * thinks in terms of `inContainerPath` — applies verbatim, just rebased):
  *
  *   <installDir>/
- *     app/                     # connectome-host checkout, bun install'd
+ *     app/                     # connectome-host checkout, bun install --frozen-lockfile'd
  *     app/extensions/<name>/   # git-sourced extensions
  *     <repo-basename>/         # MCP source checkouts (mirrors /<basename>)
  *     recipes/                 # lowered configurations
@@ -35,7 +35,7 @@ import { applyHostDependencies, assertHostDependencyReinstall, parseHostDependen
  */
 
 import { execFileSync, execSync } from 'node:child_process';
-import { chmodSync, cpSync, existsSync, lstatSync, readFileSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, lstatSync, readFileSync, mkdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import promptsLib from 'prompts';
 import { repositoryIndependentGitEnv } from '../git-env.js';
@@ -122,6 +122,8 @@ export interface CloneAction {
   target: string;
   /** Shell command(s) run inside `target` after clone; empty = clone only. */
   buildCommand: string;
+  /** connectome-host only: the Bun arguments `buildCommand` displays. */
+  installArgs?: string[];
   /** Env var holding a private-clone token, when declared. */
   authSecret?: string;
   sslBypass?: boolean;
@@ -167,19 +169,29 @@ export function hostBuildCommand(source: McpSource): string {
   }
 }
 
+/** Bun arguments for the connectome-host install. Like the docker ch-deps
+ *  stage, it installs exactly the host's committed lockfile and never rewrites
+ *  it. --host-dependency edits package.json on purpose, so that install must
+ *  re-resolve; verifyHostDependencyResolutions then checks the lock it writes. */
+export function hostInstallArgs(hostDependencies: boolean): string[] {
+  return hostDependencies ? ['install'] : ['install', '--frozen-lockfile'];
+}
+
 /** Compute every action the host install would take. Pure. */
 export function planHostActions(plan: InstallPlan, options: HostBackendOptions): HostActions {
   const clones: CloneAction[] = [];
   const copies: CopyAction[] = [];
   const skipped: HostActions['skipped'] = [];
 
+  const installArgs = hostInstallArgs(parseHostDependencies(options.hostDependencies).length > 0);
   clones.push({
     key: 'connectome-host',
     role: 'connectome-host',
     url: options.chRepoUrl,
     ref: options.chRef,
     target: join(options.installDir, 'app'),
-    buildCommand: 'bun install',
+    buildCommand: ['bun', ...installArgs].join(' '),
+    installArgs,
     ...(options.chCommit !== undefined ? { commit: options.chCommit } : {}),
   });
 
@@ -230,7 +242,67 @@ export function planHostActions(plan: InstallPlan, options: HostBackendOptions):
 export function bindHostEngine(actions: HostActions, bunPath: string): void {
   const host = actions.clones.find(action => action.role === 'connectome-host');
   if (!host) throw new Error('E_HOST_ENGINE_PLAN: connectome-host clone is missing');
-  host.buildCommand = shellQuote(bunPath) + ' install';
+  host.buildCommand = [shellQuote(bunPath), ...(host.installArgs ?? hostInstallArgs(false))].join(' ');
+}
+
+const HOST_LOCKFILES = ['bun.lock', 'bun.lockb'];
+const DEPENDENCY_SECTIONS = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'] as const;
+const LOCKFILE_REMEDY = 'cook installs connectome-host from its committed lockfile and does not rewrite it: '
+  + 'choose a --ch-ref whose bun.lock matches its package.json, or regenerate bun.lock (`bun install`) and commit it to';
+
+function dependencyEntries(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+
+/** Bun's --frozen-lockfile does not refuse a missing lockfile: it resolves
+ *  every version afresh and writes nothing. Refuse that here, before Bun runs,
+ *  whatever package.json declares: a host with no dependencies must still
+ *  commit a lockfile. A bun.lock or bun.lockb file (symlinks followed) is all
+ *  that is checked; Bun judges its contents. */
+function assertHostLockfile(action: CloneAction, commit: string): void {
+  if (HOST_LOCKFILES.some(name => statSync(join(action.target, name), { throwIfNoEntry: false })?.isFile())) return;
+  throw new Error(`E_HOST_LOCKFILE_MISSING: connectome-host ${action.url} at ${commit.slice(0, 12)} commits no bun.lock; `
+    + `${LOCKFILE_REMEDY} ${action.url}`);
+}
+
+/** Declared ranges that differ between package.json and the root workspace of a
+ *  text bun.lock. Diagnostic only (after Bun has already refused): Bun itself
+ *  decides staleness and may accept a changed range its locked version still
+ *  satisfies. Undefined when there is nothing comparable (bun.lockb, unreadable). */
+export function hostLockfileDrift(checkout: string): string[] | undefined {
+  let pkg: Record<string, unknown>, root: Record<string, unknown>;
+  try {
+    pkg = JSON.parse(readFileSync(join(checkout, 'package.json'), 'utf8'));
+    const lock = Bun.JSONC.parse(readFileSync(join(checkout, 'bun.lock'), 'utf8')) as { workspaces?: Record<string, Record<string, unknown>> };
+    root = lock.workspaces![''] as Record<string, unknown>;
+    if (!pkg || typeof pkg !== 'object' || !root || typeof root !== 'object') return undefined;
+  } catch { return undefined; }
+  const drift: string[] = [];
+  for (const section of DEPENDENCY_SECTIONS) {
+    const declared = dependencyEntries(pkg[section]), locked = dependencyEntries(root[section]);
+    for (const name of new Set([...Object.keys(declared), ...Object.keys(locked)])) {
+      const want = declared[name], have = locked[name];
+      if (want === have) continue;
+      drift.push(have === undefined ? `${section}.${name} ${JSON.stringify(want)} not in bun.lock`
+        : want === undefined ? `${section}.${name} in bun.lock but not package.json`
+        : `${section}.${name}: package.json ${JSON.stringify(want)}, bun.lock ${JSON.stringify(have)}`);
+    }
+  }
+  return drift;
+}
+
+/** Replace a failed frozen install's bare exit status with what the operator can do. */
+function frozenInstallError(action: CloneAction, commit: string, err: unknown): Error {
+  const cause = err instanceof Error ? err.message.split('\n')[0] : String(err);
+  const drift = hostLockfileDrift(action.target);
+  if (drift?.length) {
+    const shown = drift.slice(0, 5).join('; ') + (drift.length > 5 ? `; and ${drift.length - 5} more` : '');
+    return new Error(`E_HOST_LOCKFILE_STALE: bun install --frozen-lockfile failed and connectome-host's bun.lock at ${commit.slice(0, 12)} `
+      + `does not match its package.json (${shown}); see Bun's output above. ${LOCKFILE_REMEDY} ${action.url}`);
+  }
+  return new Error(`E_HOST_INSTALL: bun install --frozen-lockfile failed (${cause}); see Bun's output above. `
+    + `If it reports "lockfile had changes, but lockfile is frozen", ${LOCKFILE_REMEDY} ${action.url}. `
+    + 'Otherwise fix the reported problem (network, registry, engine) and re-run.');
 }
 
 /** Render the confirm-gate preview. Pure (string). */
@@ -411,16 +483,23 @@ async function executeClone(
     onDependencyMutation?.();
   }
   if (action.buildCommand) {
+    const installArgs = action.role === 'connectome-host' ? action.installArgs ?? hostInstallArgs(!!dependencies?.length) : undefined;
+    const frozen = installArgs?.includes('--frozen-lockfile') ?? false;
+    if (frozen) assertHostLockfile(action, commit);
     log.step(`building ${log.dim(action.target)}: ${action.buildCommand}`);
-    // The fixed host build needs no shell: Bun itself must be the direct child
-    // so PID-only cancellation stops it, without signaling any helpers.
-    if (commands && action.role === 'connectome-host') await commands.run(context.bun ?? 'bun', ['install'], action.target, true, buildEnv);
-    else if (commands) await commands.run('/bin/sh', ['-c', action.buildCommand], action.target, true, buildEnv);
-    else execSync(action.buildCommand, {
-      cwd: action.target,
-      stdio: ['ignore', 'inherit', 'inherit'],
-      env: buildEnv,
-    });
+    try {
+      // The fixed host build needs no shell: Bun itself must be the direct child
+      // so PID-only cancellation stops it, without signaling any helpers.
+      if (commands && installArgs) await commands.run(context.bun ?? 'bun', installArgs, action.target, true, buildEnv);
+      else if (commands) await commands.run('/bin/sh', ['-c', action.buildCommand], action.target, true, buildEnv);
+      else execSync(action.buildCommand, {
+        cwd: action.target,
+        stdio: ['ignore', 'inherit', 'inherit'],
+        env: buildEnv,
+      });
+    } catch (err) {
+      throw frozen ? frozenInstallError(action, commit, err) : err;
+    }
   }
   if (dependencies?.length) verifyHostDependencyResolutions(action.target, dependencies);
   return { commit };

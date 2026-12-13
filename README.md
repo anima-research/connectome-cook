@@ -221,6 +221,9 @@ A recipe tree whose agents all explicitly set `agent.provider` to `openai-codex`
 Host installs: [operator-selected engine preflight](docs/host-engines.md),
 [static systemd user-unit export](docs/host-user-unit.md) and
 [opt-in split layout and manual handoff](docs/host-layout.md).
+connectome-host is installed with `bun install --frozen-lockfile` from its
+committed lockfile; a checkout with neither `bun.lock` nor `bun.lockb` is
+refused before Bun runs, so a host with no dependencies must still commit one.
 
 ## What gets generated
 
@@ -237,7 +240,7 @@ Host installs: [operator-selected engine preflight](docs/host-engines.md),
     └── <each-walked-recipe>.json    # lowered configurations (overlays applied, source → sourceMeta)
 
 <installDir>/                # cook install (host backend)
-├── app/                     # connectome-host checkout (bun install'd; extensions under app/extensions/)
+├── app/                     # connectome-host checkout (bun install --frozen-lockfile'd; extensions under app/extensions/)
 ├── <repo-basename>/         # MCP source checkouts (mirrors the container layout)
 ├── recipes/                 # lowered configurations with host-absolute paths
 ├── .env                     # shell-sourceable operator values (mode 0600)

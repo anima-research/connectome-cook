@@ -16,6 +16,7 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'cook-r1-')); repo = join(dir, 'repo'); mkdirSync(repo);
   git('init', '-b', 'main'); git('config', 'user.name', 'Fixture'); git('config', 'user.email', 'fixture@example.invalid');
   writeFileSync(join(repo, 'package.json'), JSON.stringify({ engines: { bun: '>=1.4.3', node: '>=22.12.0' } }));
+  writeFileSync(join(repo, 'bun.lock'), '{}');
   git('add', '.'); git('commit', '-m', 'fixture');
   bun = join(dir, 'bun'); node = join(dir, 'node'); out = join(dir, 'install'); recipe = join(dir, 'recipe.json');
   script(bun, 'if [ "$1" = --version ]; then echo 1.4.4; else echo built >> "$PWD/builds"; fi');
@@ -138,7 +139,7 @@ test('R1 role lookup: engine binding ignores clone array order', async () => {
   ], copies: [], skipped: [], localExtensionPaths: new Map<string, string>() };
   host.bindHostEngine(actions, bun);
   expect(actions.clones[0]!.buildCommand).toBe('make');
-  expect(actions.clones[1]!.buildCommand).toBe(`'${bun}' install`);
+  expect(actions.clones[1]!.buildCommand).toBe(`'${bun}' install --frozen-lockfile`);
 });
 
 test('R1 pinned acquisition: --pin-refs does not look up the host twice', () => {

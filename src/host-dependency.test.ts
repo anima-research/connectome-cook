@@ -34,6 +34,17 @@ function host(range: unknown = '^1.0.0', section = 'dependencies') {
   writeFileSync(join(repo, 'package.json'), JSON.stringify({ name: 'synthetic-host', version: '1.0.0', [section]: { 'fixture-local-input': range } }));
   git(['add', 'package.json']); git(['commit', '--allow-empty', '-m', 'Synthetic host']);
 }
+/** A host without the pinned input. It installs frozen, so it commits a lockfile;
+ *  Bun refuses a frozen install of a dependency-free host, so it keeps one
+ *  vendored devDependency (no `dependencies`, no registry). */
+function unpinnedHost(message: string) {
+  mkdirSync(join(repo, 'vendor/fixture-vendored'), { recursive: true });
+  writeFileSync(join(repo, 'vendor/fixture-vendored/package.json'), JSON.stringify({ name: 'fixture-vendored', version: '1.0.0' }));
+  writeFileSync(join(repo, '.gitignore'), 'node_modules/\n');
+  writeFileSync(join(repo, 'package.json'), JSON.stringify({ name: 'synthetic-host', version: '1.0.0', devDependencies: { 'fixture-vendored': 'file:./vendor/fixture-vendored' } }));
+  execFileSync(realBun, ['install', '--offline'], { cwd: repo, stdio: 'pipe', env: { ...process.env, BUN_INSTALL_CACHE_DIR: join(dir, 'cache') } });
+  git(['add', '-A']); git(['commit', '-m', message]);
+}
 function option(name = 'fixture-local-input', path = archive, hash = digest) { return `${name}=${path}#sha256=${hash}`; }
 function install(extra: string[] = ['--host-dependency', option()], env: NodeJS.ProcessEnv = {}) {
   const result = spawnSync(realBun, [resolve('bin/cook'), 'install', recipe, '--out', out, '--ch-repo', repo, ...(extra.includes('--ch-ref') ? [] : ['--ch-ref', 'main']), '--no-prompts', '--yes', ...extra], {
@@ -162,7 +173,7 @@ test('ambiguous sections and dependency overrides refuse rather than risk regist
 });
 test('explicitly dropping inputs restores original checkout rather than reusing the package.json delta', () => {
   expect(install().status).toBe(0);
-  writeFileSync(join(repo, 'package.json'), JSON.stringify({ name: 'synthetic-host', version: '1.0.0' })); git(['commit', '-am', 'No dependencies']);
+  unpinnedHost('No dependencies');
   expect(install(['--drop-host-dependencies']).status).toBe(0);
   expect(JSON.parse(readFileSync(join(out, 'app/package.json'), 'utf8')).dependencies).toBeUndefined();
   expect(JSON.parse(readFileSync(join(out, 'connectome.lock'), 'utf8')).hostDependencies).toBeUndefined();
@@ -211,7 +222,7 @@ test('superseded inputs are retained for operator-controlled rollback, including
   expect(install().status).toBe(0); const old = join(out, 'host-inputs', digest + '.tgz');
   pack('fixture-local-input', '1.4.0'); expect(install().status).toBe(0);
   expect(existsSync(old)).toBe(true);
-  writeFileSync(join(repo, 'package.json'), JSON.stringify({ name: 'synthetic-host' })); git(['commit', '-am', 'No inputs']);
+  unpinnedHost('No inputs');
   expect(install(['--drop-host-dependencies']).status).toBe(0); expect(existsSync(old)).toBe(true);
 });
 test('post-install output failure removes the mutated checkout and only this attempts new snapshot', () => {
@@ -392,7 +403,7 @@ test('R1-2 explicit drop rebuilds and removes even an unrecorded checkout pin', 
   const lock = JSON.parse(readFileSync(join(out, 'connectome.lock'), 'utf8'));
   delete lock.hostDependencies; writeFileSync(join(out, 'connectome.lock'), JSON.stringify(lock));
   const refused = install([]); expect(refused.status).not.toBe(0); expect(refused.stderr).toContain('E_HOST_DEPENDENCY_REINSTALL');
-  writeFileSync(join(repo, 'package.json'), JSON.stringify({ name: 'synthetic-host', version: '1.0.0' })); git(['commit', '-am', 'Unpinned host']);
+  unpinnedHost('Unpinned host');
   expect(install(['--drop-host-dependencies']).status).toBe(0);
   expect(JSON.parse(readFileSync(join(out, 'app/package.json'), 'utf8')).dependencies).toBeUndefined();
   expect(JSON.parse(readFileSync(join(out, 'connectome.lock'), 'utf8')).hostDependencies).toBeUndefined();
@@ -610,7 +621,7 @@ for (const command of ['build', 'run', 'check']) test(`R2-nit --host-dependency 
   expect(r.status).not.toBe(0); expect(r.stderr).toContain('--host-dependency is only supported by install');
 });
 test('R2-nit dropping absent pins keeps an unchanged host', () => {
-  writeFileSync(join(repo, 'package.json'), JSON.stringify({ name: 'synthetic-host' })); git(['commit', '-am', 'Flagless host']);
+  unpinnedHost('Flagless host');
   expect(install([]).status).toBe(0);
   writeFileSync(join(out, 'app', 'kept'), 'keep');
   const r = install(['--drop-host-dependencies']);
@@ -738,7 +749,7 @@ for (const phase of ['fetch', 'build', 'stubborn build']) for (const signal of [
 
 for (const pins of [false, true]) test(`R3-2 conflict-marker manifest with lock pins=${pins}`, () => {
   if (!pins) {
-    writeFileSync(join(repo, 'package.json'), JSON.stringify({ name: 'synthetic-host' })); git(['commit', '-am', 'Flagless host']);
+    unpinnedHost('Flagless host');
   }
   expect(install(pins ? undefined : []).status).toBe(0);
   const manifest = join(out, 'app/package.json');
@@ -904,6 +915,9 @@ test('merge dependency interaction: split roots keep pinned snapshots and all lo
   expect(omitted.status).not.toBe(0); expect(omitted.stderr).toContain('E_HOST_DEPENDENCY_REINSTALL');
   expect(readFileSync(lockPath, 'utf8')).toBe(before);
   // Drop restores upstream ranges; a local no-op build avoids any registry I/O.
+  // The unpinned host installs frozen, so upstream must commit its lockfile.
+  writeFileSync(join(repo, 'bun.lock'), JSON.stringify({ lockfileVersion: 1, workspaces: { '': { name: 'synthetic-host', dependencies: { 'fixture-local-input': '^1.0.0' } } }, packages: {} }));
+  git(['add', 'bun.lock']); git(['commit', '-m', 'Commit lockfile']);
   writeFileSync(bun, `#!/bin/sh\nif [ "$1" = --version ]; then exec '${realBun}' --version; fi\nexit 0\n`);
   expect(install([...args, '--drop-host-dependencies']).status).toBe(0);
   const dropped = JSON.parse(readFileSync(lockPath, 'utf8'));

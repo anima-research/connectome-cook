@@ -41,7 +41,7 @@ function fixture(recipeName = 'recipe.json') {
   const npmLog = join(dir, 'npm-log');
   const dockerLog = join(dir, 'docker-log');
   writeFileSync(join(bin, 'git'), `#!${process.execPath}
-import { appendFileSync, mkdirSync } from 'node:fs';
+import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 const args = process.argv.slice(2);
 appendFileSync(${JSON.stringify(gitLog)}, JSON.stringify(args) + '\\n');
 if (args[0] === 'ls-remote') console.log(process.env.TEST_SHA + '\\t' + args[2]);
@@ -51,7 +51,7 @@ if (args[0] === 'rev-parse') {
   if (process.env.TEST_MISSING_HEAD) process.exit(1);
   console.log(process.env.TEST_SHA);
 }
-if (args[0] === 'clone') mkdirSync(args[2], { recursive: true });
+if (args[0] === 'clone') { mkdirSync(args[2], { recursive: true }); writeFileSync(args[2] + '/bun.lock', '{}'); }
 `, { mode: 0o755 });
   writeFileSync(join(bin, 'bun'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   // Legacy metadata lets the red-before probe reach unrelated findings;

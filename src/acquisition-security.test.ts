@@ -33,6 +33,7 @@ if (args[0] === 'ls-remote') {
 } else if (args[0] === 'clone') {
   mkdirSync(join(args[2], '.git'), { recursive: true });
   writeFileSync(join(args[2], '.git/config'), '[remote "origin"]\\nurl = ' + args[1]);
+  writeFileSync(join(args[2], 'bun.lock'), '{}');
 } else if (args[0] === 'rev-parse') {
   console.log('${SHA}');
 }
