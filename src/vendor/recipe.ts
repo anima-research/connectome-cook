@@ -1,6 +1,7 @@
 /**
  * Vendored from connectome-host: forking-knowledge-miner/src/recipe.ts
  * Sync source: github.com/anima-research/connectome-host
+ * System-prompt validation tracks connectome-host 5cdab07f (absent/empty prompts).
  * Last synced: feat/recipe-extensions branch (recipe `extensions` block —
  *              custom strategies/modules via local imports; strategy.type
  *              widened to admit extension-registered names).
@@ -201,7 +202,8 @@ export interface RecipeModules {
   retrieval?: boolean | { model?: string; maxInjected?: number };
   /** Loosened from upstream's GateConfig — cook doesn't need its shape. */
   wake?: boolean | Record<string, unknown>;
-  workspace?: boolean | { mounts: RecipeWorkspaceMount[]; configMount?: boolean };
+  workspace?: boolean | { mounts: RecipeWorkspaceMount[]; configMount?: boolean; outsideMounts?: 'read-only' | 'read-write' };
+  setup?: boolean;
   /** Surface typing-indicator activity to MCPL channels while inferring. */
   activity?: boolean | { channels?: string[] };
   /**
@@ -503,8 +505,11 @@ export function validateRecipe(raw: unknown): Recipe {
   }
 
   const agent = obj.agent as Record<string, unknown>;
-  if (typeof agent.systemPrompt !== 'string' || !agent.systemPrompt) {
-    throw new Error('Recipe agent must have a "systemPrompt" string');
+  // Host parity (v0.8.0+ for promptless recipes): absent/null normalizes to '', '' is accepted.
+  if (agent.systemPrompt === undefined || agent.systemPrompt === null) {
+    agent.systemPrompt = '';
+  } else if (typeof agent.systemPrompt !== 'string') {
+    throw new Error('Recipe agent "systemPrompt" must be a string when present');
   }
 
   // Extensions block — validated before the strategy check, which consults
