@@ -9,6 +9,7 @@ import { deriveRequiredVars } from './prompts.js';
 import { looksLikeSha } from './pin-refs.js';
 import { assertCredentialFreeSourceUrl, sourceLocation } from './source-url.js';
 import { log } from './log.js';
+import { writePrivateLayoutFile } from './layout-directory.js';
 import pkg from '../package.json' with { type: 'json' };
 
 export const LOCKFILE_NAME = 'connectome.lock';
@@ -52,7 +53,10 @@ export interface LockedRequirement {
   envName: string;
   origin: string;
 }
+
 interface LockCommon {
+  /** Split host reconcile guard, including locks from the v1 writer. */
+  layout?: import('./host-layout.js').HostLayout;
   hostDependencies?: import('./host-dependency.js').LockedHostDependency[];
   incomplete?: true;
   engines?: import('./host-engines.js').HostEngines;
@@ -209,10 +213,11 @@ export function outputRecords(
   dir: string,
   publicOutputs: ReadonlyMap<string, PublicOutputDigest>,
   sensitivePaths: string[] = [],
+  envPath = '.env',
 ): LockfileV2['outputs'] {
   const root = resolve(dir);
   const normalize = (path: string) => relative(root, resolve(root, path));
-  const sensitive = new Set(['.env', ...sensitivePaths].map(normalize));
+  const sensitive = new Set([envPath, ...sensitivePaths].map(normalize));
   const digests = new Map([...publicOutputs].map(([path, digest]) => [normalize(path), digest]));
   const records: LockfileV2['outputs'] = [];
   for (const path of [...new Set([...digests.keys(), ...sensitive])].sort()) {
@@ -228,7 +233,7 @@ export function outputRecords(
   return records;
 }
 
-export function writeLockfile(dir: string, lock: Lockfile): void {
+export function writeLockfile(dir: string, lock: Lockfile, { privateLayout = false } = {}): void {
   if (lock.version === 2 && !lock.incomplete) {
     if (lock.backend === 'host' || lock.connectomeHost.commit !== undefined) {
       fullCommit(lock.connectomeHost.commit, 'connectome-host');
@@ -239,12 +244,17 @@ export function writeLockfile(dir: string, lock: Lockfile): void {
   }
   // Defense in depth against callers passing a wider runtime requirement.
   const safe = { ...lock, requirements: lock.requirements.map(({ name, envName, origin }) => ({ name, envName, origin })) };
-  // Same-directory rename publishes a whole record, including incomplete markers.
+  const content = JSON.stringify(safe, null, 2) + '\n';
   const path = join(dir, LOCKFILE_NAME);
+  if (privateLayout) {
+    writePrivateLayoutFile(path, content, 0o600);
+    return;
+  }
+  // Same-directory rename publishes a whole record, including incomplete markers.
   const temp = join(dir, `.${LOCKFILE_NAME}.${randomUUID()}.tmp`);
   const fd = openSync(temp, 'wx', 0o600);
   try {
-    writeFileSync(fd, JSON.stringify(safe, null, 2) + '\n');
+    writeFileSync(fd, content);
     // Keep the temp file private while writing; publish with normal lock permissions.
     const previous = lstatSync(path, { throwIfNoEntry: false });
     const mode = previous?.isFile() ? previous.mode & 0o7777 : 0o666 & ~process.umask();

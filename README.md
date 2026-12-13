@@ -11,11 +11,17 @@ The pipeline is split in two: a backend-agnostic *resolution* step (walk the rec
 For now, clone + run via Bun:
 
 ```bash
-git clone https://github.com/Tengro/connectome-cook.git
+git clone https://github.com/anima-research/connectome-cook.git
 cd connectome-cook
 bun install
 ./bin/cook --help
 ```
+
+`main` is the development line. To pin a release, clone at its tag
+(`git clone --branch vX.Y.Z …`): the
+[releases page](https://github.com/anima-research/connectome-cook/releases)
+lists them, with each version's [changelog](CHANGELOG.md) section as its
+notes.
 
 (npm publish + the standalone `cook` binary are tracked under Phase 4 polish; for now the bin shim runs Bun-on-source directly.)
 
@@ -53,7 +59,8 @@ The bin is also installed as **`connectome`** — `connectome cook <recipe>`,
 
 Recipes can carry deployment-specific code — custom context-manager
 strategies and agent-framework modules — via the `extensions` block
-(connectome-host ≥ the `feat/recipe-extensions` seam):
+(connectome-host ≥ the `feat/recipe-extensions` seam; promptless recipes require
+connectome-host v0.8.0+):
 
 ```jsonc
 {
@@ -157,10 +164,12 @@ requirement answers.
 | `cook.packageVersion` | The version from cook's `package.json`, not a source revision. |
 | `recipe` | The root recipe path or URL and SHA-256 of its loaded UTF-8 JSON, before validation or substitution. Programmatic plans without loaded text use canonical recipe JSON. |
 | `connectomeHost`, `components` | Git URL/ref and full commit SHA when known. Host installs record checkout HEADs; unpinned Docker refs may have no commit. Host sibling copies have `kind: "copy"` and no commit. npm entries record the declared `spec`; registry specs also get `name` and an exact `version` if declared. No npm lookup is performed and no `integrity` is recorded. |
-| `build.dir` | Absolute output directory. |
+| `build.dir` | Absolute output directory (the runtime root in a split install). |
+| `layout` | Split installs only: the declared roots and connector-state bindings. Informational for external readers; Cook also checks this declaration on reconcile. |
+| `state.path` | Split installs only, informational: absolute path to the host state root. |
 | `requirements` | Requirement `name`, `envName`, and `origin`; no values. |
 | `referencedVariables` | Sorted, unique names, including defaulted and nonsecret variables, provider alternatives, build/sidecar secrets and credential-file overrides (or `path#field`). Not a list of required credentials. |
-| `outputs` | Generated or preserved output paths and numeric permission bits. Declared public outputs include the SHA-256 of the bytes cook generated before writing; `.env`, credential/secret files and rendered templates get mode only. Sensitive paths take precedence when declarations overlap. |
+| `outputs` | Generated or preserved output paths and numeric permission bits. Each `outputs[].path` is relative to `build.dir`; under `--layout`, config-root outputs start with `../` (for example, `../config/recipes/recipe.json` and `../config/.env` for sibling roots). Declared public outputs include the SHA-256 of the bytes cook generated before writing; `.env`, credential/secret files and rendered templates get mode only. Sensitive paths take precedence when declarations overlap. |
 | `backend`, `launch`, `engines`, `hostDependencies`, `incomplete` | Launch hints (including `launch.userUnit` when selected) and host install safeguards. |
 
 The new inventory fields don't control clone reuse or launch, verify disk
@@ -179,11 +188,13 @@ pre-seeded one. See the [lifecycle RFC](docs/rfc/cook-lifecycle-and-lock-v2.md).
 - Cook versions before lock v2 treat a v2 lock as unreadable and `cook install`
   reinstalls from scratch, replacing existing checkouts including `app/`.
   Don't run an older cook against a v2 install.
-- Cook syncs a same-directory temporary file before publishing it by atomic rename,
+- Cook publishes locks by atomic rename from a same-directory temporary file.
+  In the default layout, cook syncs the temporary file before the rename,
   then syncs the directory where supported. Unexpected directory sync failures
   warn about crash durability without undoing publication. New locks honor the
   umask; rewrites preserve an existing regular lock's mode, not its ownership,
-  ACLs, or extended attributes.
+  ACLs, or extended attributes. Split-layout locks are always `0600`, including
+  incomplete markers.
 - A v2-capable cook refuses to reconcile an unreadable or unsupported host
   lock (exit 2). Restore a known-good lock or choose a fresh `--out` directory.
   Before moving a damaged lock aside to reinstall in place, back up the
@@ -214,8 +225,9 @@ pre-seeded one. See the [lifecycle RFC](docs/rfc/cook-lifecycle-and-lock-v2.md).
 
 A recipe tree whose agents all explicitly set `agent.provider` to `openai-codex` needs no implicit Anthropic credential. Trees containing an Anthropic agent, an omitted provider (which defaults to Anthropic), or an unknown provider retain the Anthropic requirement: either `ANTHROPIC_API_KEY` (a standard API key from [console.anthropic.com](https://console.anthropic.com/)) or `ANTHROPIC_AUTH_TOKEN` (a long-lived OAuth bearer token, sent by connectome-host as `Authorization: Bearer` instead of `x-api-key`). Cook's prompts, generated `.env.example`, and missing-value checks accept either — press Enter at the `ANTHROPIC_API_KEY` prompt to be offered the auth-token alternative. If both are set, connectome-host prefers the auth token. For every provider, when a recipe explicitly substitutes `${ANTHROPIC_API_KEY}` (or `${ANTHROPIC_AUTH_TOKEN}`) without a default, that exact name is required — connectome-host errors at startup on a missing `${VAR}` — so the other credential can't stand in for it. Default-valued references remain optional in Codex-only trees. Cook does not configure Codex authentication.
 
-Host installs: [operator-selected engine preflight](docs/host-engines.md) and
-[static systemd user-unit export](docs/host-user-unit.md).
+Host installs: [operator-selected engine preflight](docs/host-engines.md),
+[static systemd user-unit export](docs/host-user-unit.md) and
+[opt-in split layout and manual handoff](docs/host-layout.md).
 
 ## What gets generated
 
@@ -277,9 +289,9 @@ connectome-cook/
 - **Recipe repos** declare what to run, not how to deploy it.
 - **connectome-cook** is the bridge: takes any recipe, emits a deployable artifact bundle. Versioned and released independently.
 
-## Future home
+## Home and releases
 
-For now this lives in @Tengro's namespace. Once the CLI is meaningfully battle-tested against richer recipe trees (multi-source, BuildKit secrets, mixed install patterns), it'll be handed off to anima-research alongside connectome-host.
+It lives in anima-research alongside connectome-host, and is released on its own schedule (see [CONTRIBUTING.md](CONTRIBUTING.md#releases)).
 
 Host installs: [hash-pinned local dependency inputs](docs/host-dependency.md).
 With `--host-dependency`, nested npm overrides (even unrelated ones) refuse
