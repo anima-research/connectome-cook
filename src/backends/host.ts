@@ -928,26 +928,41 @@ function assertRuntimeCodeTarget(installDir: string, target: string, unitPaths: 
 }
 
 /** Where an existing host checkout waits while its replacement installs. Same
- *  directory, so the rename back is atomic and node_modules paths stay valid. */
+ *  directory, so the rename back is atomic and node_modules paths stay valid.
+ *
+ *  Invariant: while this directory exists it is the last working host, and
+ *  the checkout at the target is unproven. Only a completed install discards
+ *  it (renaming it to discardedCheckoutPath first, so the discard is atomic);
+ *  every unsuccessful exit, and the next run after an interruption, puts it
+ *  back over whatever the target holds. */
 export function previousCheckoutPath(target: string): string {
   return join(dirname(target), `.${basename(target)}.cook-previous`);
 }
+function discardedCheckoutPath(target: string): string {
+  return join(dirname(target), `.${basename(target)}.cook-discarded`);
+}
 
-/** Move an existing host checkout aside before it is replaced; the caller
- *  renames it back if the replacement fails and deletes it once it succeeds.
- *  A copy left by an interrupted run is put back when the checkout itself is
- *  missing (it is the last one that was in place), and discarded otherwise.
- *  A target that is not a directory is left for executeClone to remove. */
-function setAsidePreviousCheckout(target: string): string | undefined {
-  const previous = previousCheckoutPath(target);
-  const leftover = lstatSync(previous, { throwIfNoEntry: false });
-  if (leftover) {
-    if (leftover.isDirectory() && !lstatSync(target, { throwIfNoEntry: false })) renameSync(previous, target);
-    else rmSync(previous, { recursive: true, force: true });
-  }
-  if (!lstatSync(target, { throwIfNoEntry: false })?.isDirectory()) return undefined;
-  renameSync(target, previous);
-  return previous;
+/** Put a set-aside checkout back at its target, replacing whatever is there.
+ *  Removing the target first keeps the invariant if this is interrupted. */
+function restorePreviousCheckout(target: string): void {
+  rmSync(target, { recursive: true, force: true });
+  renameSync(previousCheckoutPath(target), target);
+}
+
+/** Move an existing host checkout aside before it is replaced; returns whether
+ *  one was set aside. A copy left by an interrupted run is the last working
+ *  host, so it is restored first. A target that is not a directory is left for
+ *  executeClone to remove. */
+function setAsidePreviousCheckout(target: string): boolean {
+  rmSync(discardedCheckoutPath(target), { recursive: true, force: true });
+  const leftover = lstatSync(previousCheckoutPath(target), { throwIfNoEntry: false });
+  if (leftover?.isDirectory()) {
+    restorePreviousCheckout(target);
+    log.warn(`restored the connectome-host checkout an interrupted install had set aside at ${previousCheckoutPath(target)}`);
+  } else if (leftover) rmSync(previousCheckoutPath(target), { force: true });
+  if (!lstatSync(target, { throwIfNoEntry: false })?.isDirectory()) return false;
+  renameSync(target, previousCheckoutPath(target));
+  return true;
 }
 
 /** A kept host checkout may predate frozen installs, when `bun install` could
@@ -1014,11 +1029,52 @@ async function materializeHost(
     writeOutput(path, content, mode === undefined ? undefined : { mode });
   };
   const userUnit = options.userUnit !== undefined ? renderUserUnit(installDir, options.userUnit, layout?.state) : undefined;
+  const existingLockOnDisk = existingLock;
+  // Keep upstream's incomplete-lock contract and split's private atomic writes.
+  const markIncomplete = () => {
+    if (!existingLockOnDisk) return;
+    writeLockfile(installDir, { ...existingLockOnDisk, incomplete: true }, { privateLayout: !!layout });
+  };
+  // Preserve the operator hint separately from clone reuse invalidation.
+  const previousUserUnit = existingLock?.launch.kind === 'script' ? existingLock.launch.userUnit : undefined;
+  // Reserve both exports before lock invalidation or any clone/copy. An omitted
+  // --user-unit (or a renamed export) does not remove the previously named file.
+  const unitPaths = [
+    ...(options.userUnit !== undefined ? [resolve(installDir, options.userUnit)] : []),
+    ...(previousUserUnit !== undefined ? [resolve(installDir, previousUserUnit)] : []),
+  ];
+  const assertCodeTarget = (target: string) => {
+    if (layout) assertRuntimeCodeTarget(installDir, target, unitPaths);
+  };
   let keepSnapshots = false;
   let completed = false;
+  // The host checkout set aside for this attempt (see previousCheckoutPath).
+  let setAside: string | undefined;
+  /** Put the set-aside host back, with the lock it was installed under marked
+   *  incomplete (no lock if it had none), so the next run reinstalls it. */
+  const restoreSetAside = () => {
+    if (setAside === undefined) return;
+    assertCodeTarget(setAside);
+    restorePreviousCheckout(setAside);
+    if (existingLockOnDisk) markIncomplete();
+    else rmSync(join(installDir, LOCKFILE_NAME), { force: true });
+    log.warn(`restored the previous connectome-host checkout at ${setAside}; `
+      + `${LOCKFILE_NAME} stays marked incomplete, so the next install reinstalls it`);
+    setAside = undefined;
+    // The restored checkout does not use this attempt's package.json edits.
+    keepSnapshots = false;
+  };
   const cleanup = () => {
     dependencies?.cleanup();
-    if (!completed) {
+    if (completed) {
+      if (setAside !== undefined) {
+        const discarded = discardedCheckoutPath(setAside);
+        renameSync(previousCheckoutPath(setAside), discarded);
+        setAside = undefined;
+        rmSync(discarded, { recursive: true, force: true });
+      }
+    } else {
+      restoreSetAside();
       if (keepSnapshots) rmSync(join(installDir, 'app'), { recursive: true, force: true });
       dependencies?.discardNew();
     }
@@ -1098,23 +1154,6 @@ async function materializeHost(
     ? existingLock?.layout === layout
     : canonical(existingLock.layout) === canonical(layout);
   if (existingLock && !sameLayout) throw new Error('E_HOST_LAYOUT: layout changes require a fresh stopped installation');
-  const existingLockOnDisk = existingLock;
-  // Keep upstream's incomplete-lock contract and split's private atomic writes.
-  const markIncomplete = () => {
-    if (!existingLockOnDisk) return;
-    writeLockfile(installDir, { ...existingLockOnDisk, incomplete: true }, { privateLayout: !!layout });
-  };
-  // Preserve the operator hint separately from clone reuse invalidation.
-  const previousUserUnit = existingLock?.launch.kind === 'script' ? existingLock.launch.userUnit : undefined;
-  // Reserve both exports before lock invalidation or any clone/copy. An omitted
-  // --user-unit (or a renamed export) does not remove the previously named file.
-  const unitPaths = [
-    ...(options.userUnit !== undefined ? [resolve(installDir, options.userUnit)] : []),
-    ...(previousUserUnit !== undefined ? [resolve(installDir, previousUserUnit)] : []),
-  ];
-  const assertCodeTarget = (target: string) => {
-    if (layout) assertRuntimeCodeTarget(installDir, target, unitPaths);
-  };
   for (const target of [...actions.clones.map(a => a.target), ...actions.copies.map(a => a.target)]) {
     assertCodeTarget(target);
   }
@@ -1131,7 +1170,10 @@ async function materializeHost(
   const engineBindingChanged = JSON.stringify(existingLock?.engines) !== JSON.stringify(engines);
   // A host carrying (or shedding) pinned inputs is rebuilt even when its clone matches the lock.
   const rebuildHost = dependencies || (options.dropHostDependencies && hasRecordedPins) || existingLock?.hostDependencies?.length;
-  const canReuse = (action: CloneAction) => !(action.role === 'connectome-host' && rebuildHost) && isSatisfiedByLock(action, existingLock);
+  // A set-aside checkout means the last install did not complete, whatever the lock says.
+  const canReuse = (action: CloneAction) => !(action.role === 'connectome-host'
+    && (rebuildHost || lstatSync(previousCheckoutPath(action.target), { throwIfNoEntry: false })))
+    && isSatisfiedByLock(action, existingLock);
   // Mark the disk lock incomplete before destructive work if ANY clone
   // cannot be reused. Otherwise an interrupted ref/build/engine change could leave an
   // old lock authorizing a newly built checkout on the next run.
@@ -1213,8 +1255,9 @@ async function materializeHost(
       if (action.role === 'connectome-host') await warnRewrittenHostLockfile(action, commit, commands);
     } else {
       const isHost = action.role === 'connectome-host';
-      // Keep the working host until its replacement has installed.
-      const previous = isHost ? setAsidePreviousCheckout(action.target) : undefined;
+      // Keep the working host until the whole install has succeeded.
+      const hasPrevious = isHost && setAsidePreviousCheckout(action.target);
+      if (hasPrevious) setAside = action.target;
       try {
         commit = (await executeClone(action, plan.values, buildEnv, {
           sourceDir: isHost ? checked?.sourceDir : undefined,
@@ -1231,19 +1274,15 @@ async function materializeHost(
           `install of ${action.key} failed: ${err instanceof Error ? err.message : String(err)}`,
         );
         // Remove the partial checkout so a later re-run re-clones instead
-        // of a stale lock entry + existing dir passing the reconcile check.
-        assertCodeTarget(action.target);
-        rmSync(action.target, { recursive: true, force: true });
-        if (previous) {
-          renameSync(previous, action.target);
-          // The restored checkout does not use this attempt's package.json edits.
-          keepSnapshots = false;
-          log.warn(`restored the previous connectome-host checkout at ${action.target}; `
-            + `${LOCKFILE_NAME} stays marked incomplete, so the next install reinstalls it`);
+        // of a stale lock entry + existing dir passing the reconcile check;
+        // a set-aside host replaces it (cleanup does the same on later failures).
+        if (hasPrevious) restoreSetAside();
+        else {
+          assertCodeTarget(action.target);
+          rmSync(action.target, { recursive: true, force: true });
         }
         return { exitCode: 3, outDir: installDir };
       }
-      if (previous) rmSync(previous, { recursive: true, force: true });
     }
     if (action.role === 'connectome-host') {
       chCommit = commit;

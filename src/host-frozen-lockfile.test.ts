@@ -187,18 +187,36 @@ test('R1-1 a refused ref change keeps the working host checkout and its node_mod
   expect(JSON.parse(readFileSync(join(out, 'connectome.lock'), 'utf8')).incomplete).toBeUndefined();
 });
 
-test('R1-1 a leftover set-aside checkout is restored when app/ is missing, and discarded otherwise', () => {
+test('R1-1 a checkout set aside by an interrupted run is put back, over whatever app/ holds', () => {
   expect(install().status).toBe(0);
-  const app = join(out, 'app'), aside = join(out, '.app.cook-previous');
+  const app = join(out, 'app'), aside = join(out, '.app.cook-previous'), lockPath = join(out, 'connectome.lock');
+  writeFileSync(join(app, 'working-marker'), 'installed');
   git('checkout', '-q', '-b', 'no-lockfile'); git('rm', '-q', 'bun.lock'); git('commit', '-qm', 'Drop lockfile'); git('checkout', '-q', 'main');
-  // An interrupted run left app/ set aside: the next refused run still ends with it in place.
-  renameSync(app, aside);
-  expect(install([], 'no-lockfile').status).toBe(3);
-  expect(existsSync(join(app, 'node_modules/dep/package.json'))).toBe(true);
-  expect(existsSync(aside)).toBe(false);
-  // With app/ present, a leftover copy is stale and is removed.
-  mkdirSync(aside); writeFileSync(join(aside, 'marker'), 'stale');
-  expect(install([], 'no-lockfile').status).toBe(3);
+  const interrupt = (partial: boolean) => {
+    // What a kill during clone or build leaves: the working checkout set aside, a lock marked incomplete,
+    // and app/ either missing or a partial replacement.
+    renameSync(app, aside);
+    if (partial) { mkdirSync(app); writeFileSync(join(app, 'partial-marker'), 'unfinished'); }
+    writeFileSync(lockPath, JSON.stringify({ ...JSON.parse(readFileSync(lockPath, 'utf8')), incomplete: true }));
+  };
+  for (const partial of [false, true]) {
+    interrupt(partial);
+    const r = install([], 'no-lockfile');
+    expect(r.status).toBe(3);
+    expect(r.stderr).toContain('E_HOST_LOCKFILE_MISSING');
+    expect(readFileSync(join(app, 'working-marker'), 'utf8')).toBe('installed');
+    expect(existsSync(join(app, 'partial-marker'))).toBe(false);
+    expect(existsSync(join(app, 'node_modules/dep/package.json'))).toBe(true);
+    expect(existsSync(aside)).toBe(false);
+  }
+  // Interrupted after the new lock was written but before the copy was discarded: the lock no
+  // longer describes app/, so the host is not kept as unchanged but restored and reinstalled.
+  const ok = install(); expect(ok.status).toBe(0);
+  renameSync(app, aside); mkdirSync(app); writeFileSync(join(app, 'partial-marker'), 'unfinished');
+  const again = install(); if (again.status) console.error(again.stdout, again.stderr);
+  expect(again.status).toBe(0);
+  expect(again.stdout).not.toContain('unchanged connectome-host');
+  expect(existsSync(join(app, 'partial-marker'))).toBe(false);
   expect(existsSync(join(app, 'node_modules/dep/package.json'))).toBe(true);
   expect(existsSync(aside)).toBe(false);
 });

@@ -229,12 +229,21 @@ test('superseded inputs are retained for operator-controlled rollback, including
   unpinnedHost('No inputs');
   expect(install(['--drop-host-dependencies']).status).toBe(0); expect(existsSync(old)).toBe(true);
 });
-test('post-install output failure removes the mutated checkout and only this attempts new snapshot', () => {
+test('R1-1 a failure after the new checkout installs puts the previous host back, and removes only this attempts new snapshot', () => {
   expect(install().status).toBe(0); const old = join(out, 'host-inputs', digest + '.tgz');
+  const app = join(out, 'app'); writeFileSync(join(app, 'working-marker'), 'installed');
   rmSync(join(out, 'run.sh')); mkdirSync(join(out, 'run.sh')); // Force a write failure after bun install.
   pack('fixture-local-input', '1.4.0'); const failed = join(out, 'host-inputs', digest + '.tgz');
-  expect(install().status).toBe(3);
-  expect(existsSync(join(out, 'app'))).toBe(false);
+  const r = install();
+  expect(r.status).toBe(3);
+  expect(r.stdout).toContain('1 package installed'); // the replacement did install before the write failed
+  expect(r.stderr).toContain('EISDIR');
+  // The checkout in place is the one that was working, with its own pin and dependencies.
+  expect(readFileSync(join(app, 'working-marker'), 'utf8')).toBe('installed');
+  expect(JSON.parse(readFileSync(join(app, 'package.json'), 'utf8')).dependencies['fixture-local-input']).toBe('file:' + old);
+  expect(JSON.parse(readFileSync(join(app, 'node_modules/fixture-local-input/package.json'), 'utf8')).version).toBe('1.2.3');
+  expect(existsSync(join(out, '.app.cook-previous'))).toBe(false);
+  expect(JSON.parse(readFileSync(join(out, 'connectome.lock'), 'utf8')).incomplete).toBe(true);
   expect(existsSync(old)).toBe(true); expect(existsSync(failed)).toBe(false);
   expect(readdirSync(join(dir, 'staging'))).toEqual([]);
 });

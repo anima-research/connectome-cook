@@ -2,10 +2,12 @@
   installed with `bun install --frozen-lockfile`, as the Docker build
   already does: it gets exactly the versions in the host's committed
   `bun.lock`, and `<installDir>/app/bun.lock` is no longer rewritten. The
-  install preview shows the command. A ref change now keeps the existing
-  `app/` until the new checkout has installed, and puts it back when the
-  new one is refused or fails (`connectome.lock` stays marked incomplete,
-  so the next run reinstalls).
+  install preview shows the command. A reinstall now keeps the existing
+  `app/` (as `.app.cook-previous`) until the whole install has succeeded,
+  and puts it back when the install is refused or fails at any step
+  (`connectome.lock` stays marked incomplete, so the next run reinstalls).
+  If cook is interrupted, the next run puts the set-aside copy back before
+  doing anything else with `app/`.
   - **Who needs to act:**
     - Anyone installing a connectome-host ref whose `bun.lock` was not
       regenerated after a `package.json` change. cook now stops instead of
