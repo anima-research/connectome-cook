@@ -3,7 +3,7 @@
  * directories committed in the fixture host, so no registry is involved. */
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { hostInstallArgs, hostLockfileDrift, planHostActions } from './backends/host.js';
@@ -20,10 +20,16 @@ function lockAndCommit(message: string) {
   execFileSync(realBun, ['install', '--offline'], { cwd: repo, stdio: 'pipe', env: { ...process.env, BUN_INSTALL_CACHE_DIR: join(dir, 'cache') } });
   git('add', '-A'); git('commit', '-m', message);
 }
-function install(extra: string[] = []) {
-  return spawnSync(realBun, [resolve('bin/cook'), 'install', recipe, '--out', out, '--ch-repo', repo, '--ch-ref', 'main', '--no-prompts', '--yes', ...extra], {
+function install(extra: string[] = [], ref = 'main') {
+  return spawnSync(realBun, [resolve('bin/cook'), 'install', recipe, '--out', out, '--ch-repo', repo, '--ch-ref', ref, '--no-prompts', '--yes', ...extra], {
     encoding: 'utf8', env: { ...process.env, PATH: shim + ':' + process.env.PATH },
   });
+}
+/** A Bun shim that reports `version` and otherwise runs the real Bun offline. */
+function bunReporting(version: string) {
+  writeFileSync(join(shim, 'bun'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${bunLog}'\n`
+    + `if [ "$1" = --version ]; then echo ${version}; exit 0; fi\n`
+    + `exec env BUN_INSTALL_CACHE_DIR='${join(dir, 'cache')}' '${realBun}' "$@" --offline\n`);
 }
 function bunCalls(): string[] {
   return existsSync(bunLog) ? readFileSync(bunLog, 'utf8').trim().split('\n').filter(Boolean) : [];
@@ -128,18 +134,17 @@ test('any other frozen-install failure names the command and the lockfile case',
   const r = install();
   expect(r.status).toBe(3);
   expect(r.stderr).toContain('E_HOST_INSTALL: bun install --frozen-lockfile failed');
-  expect(r.stderr).toContain('If it reports "lockfile had changes, but lockfile is frozen"');
+  expect(r.stderr).toContain('If it reported only "lockfile had changes, but lockfile is frozen"');
   expect(r.stderr).not.toContain('E_HOST_LOCKFILE_STALE');
 });
 
 test('drift diagnostic compares every declared section and returns nothing for an unreadable lock', () => {
   writeFileSync(join(repo, 'package.json'), JSON.stringify({ dependencies: { a: '^2' }, devDependencies: { c: '1' } }));
   writeFileSync(join(repo, 'bun.lock'), '{ "lockfileVersion": 1, "workspaces": { "": { "dependencies": { "a": "^1", "b": "1", }, }, }, }');
-  expect(hostLockfileDrift(repo)).toEqual([
-    'dependencies.a: package.json "^2", bun.lock "^1"',
-    'dependencies.b in bun.lock but not package.json',
-    'devDependencies.c "1" not in bun.lock',
-  ]);
+  expect(hostLockfileDrift(repo)).toEqual({
+    names: ['dependencies.b in bun.lock but not package.json', 'devDependencies.c "1" not in bun.lock'],
+    ranges: ['dependencies.a: package.json "^2", bun.lock "^1"'],
+  });
   writeFileSync(join(repo, 'bun.lock'), 'not a lockfile');
   expect(hostLockfileDrift(repo)).toBeUndefined();
 });
@@ -152,4 +157,110 @@ test('--host-dependency edits package.json on purpose, so only that install re-r
   expect(planHostActions(plan, base).clones[0]!.buildCommand).toBe('bun install --frozen-lockfile');
   const pinned = planHostActions(plan, { ...base, hostDependencies: [`x=/tmp/x.tgz#sha256=${'0'.repeat(64)}`] });
   expect(pinned.clones[0]!.buildCommand).toBe('bun install');
+});
+
+test('R1-1 a refused ref change keeps the working host checkout and its node_modules', () => {
+  const good = git('rev-parse', 'HEAD');
+  expect(install().status).toBe(0);
+  const app = join(out, 'app'), committed = readFileSync(join(app, 'bun.lock'), 'utf8');
+  git('checkout', '-q', '-b', 'stale');
+  writePackage({ dep: 'file:./vendor/dep', dep2: 'file:./vendor/dep2' }); git('commit', '-qam', 'Add dep2 without relocking');
+  git('checkout', '-q', '-b', 'no-lockfile', 'main'); git('rm', '-q', 'bun.lock'); git('commit', '-qm', 'Drop lockfile');
+  git('checkout', '-q', 'main');
+  for (const [ref, code] of [['stale', 'E_HOST_LOCKFILE_STALE'], ['no-lockfile', 'E_HOST_LOCKFILE_MISSING']] as const) {
+    const r = install([], ref);
+    expect(r.status).toBe(3);
+    expect(r.stderr).toContain(code);
+    expect(r.stdout + r.stderr).toContain('restored the previous connectome-host checkout');
+    // The checkout run.sh starts is the one that was installed, and it still resolves its dependencies.
+    expect(execFileSync('git', ['rev-parse', 'HEAD'], { cwd: app, encoding: 'utf8' }).trim()).toBe(good);
+    expect(readFileSync(join(app, 'bun.lock'), 'utf8')).toBe(committed);
+    expect(execFileSync(realBun, ['-e', 'console.log(require.resolve("dep/package.json"))'], { cwd: app, encoding: 'utf8' }).trim())
+      .toBe(join(app, 'node_modules/dep/package.json'));
+    expect(existsSync(join(out, '.app.cook-previous'))).toBe(false);
+    expect(JSON.parse(readFileSync(join(out, 'connectome.lock'), 'utf8')).incomplete).toBe(true);
+  }
+  // The incomplete lock makes the next run reinstall; the set-aside copy is deleted once it succeeds.
+  const again = install(); if (again.status) console.error(again.stdout, again.stderr);
+  expect(again.status).toBe(0);
+  expect(existsSync(join(out, '.app.cook-previous'))).toBe(false);
+  expect(JSON.parse(readFileSync(join(out, 'connectome.lock'), 'utf8')).incomplete).toBeUndefined();
+});
+
+test('R1-1 a leftover set-aside checkout is restored when app/ is missing, and discarded otherwise', () => {
+  expect(install().status).toBe(0);
+  const app = join(out, 'app'), aside = join(out, '.app.cook-previous');
+  git('checkout', '-q', '-b', 'no-lockfile'); git('rm', '-q', 'bun.lock'); git('commit', '-qm', 'Drop lockfile'); git('checkout', '-q', 'main');
+  // An interrupted run left app/ set aside: the next refused run still ends with it in place.
+  renameSync(app, aside);
+  expect(install([], 'no-lockfile').status).toBe(3);
+  expect(existsSync(join(app, 'node_modules/dep/package.json'))).toBe(true);
+  expect(existsSync(aside)).toBe(false);
+  // With app/ present, a leftover copy is stale and is removed.
+  mkdirSync(aside); writeFileSync(join(aside, 'marker'), 'stale');
+  expect(install([], 'no-lockfile').status).toBe(3);
+  expect(existsSync(join(app, 'node_modules/dep/package.json'))).toBe(true);
+  expect(existsSync(aside)).toBe(false);
+});
+
+test('R1-2 refuses a Bun older than the host declares before installing, advising an upgrade', () => {
+  writeFileSync(join(repo, 'package.json'), JSON.stringify({ name: 'synthetic-host', version: '1.0.0', engines: { bun: '>=1.4.3' }, dependencies: { dep: 'file:./vendor/dep' } }, null, 2));
+  lockAndCommit('Declare engines.bun');
+  bunReporting('1.3.14');
+  const r = install();
+  expect(r.status).toBe(3);
+  expect(r.stderr).toContain('E_HOST_BUN_VERSION: Bun 1.3.14');
+  expect(r.stderr).toContain('engines.bun ">=1.4.3"');
+  expect(r.stderr).toContain('upgrade Bun');
+  expect(r.stderr).not.toContain('regenerate bun.lock (`bun install`)');
+  expect(bunCalls()).toEqual(['--version']);
+  expect(existsSync(join(out, 'app'))).toBe(false);
+
+  // A Bun that satisfies the range installs as before.
+  rmSync(bunLog, { force: true });
+  bunReporting('1.4.4');
+  const ok = install(); if (ok.status) console.error(ok.stdout, ok.stderr);
+  expect(ok.status).toBe(0);
+  expect(bunCalls()).toEqual(['--version', 'install --frozen-lockfile']);
+});
+
+test('R1-2 a failed install whose bun.lock matches package.json points at Bun, not at the lockfile', () => {
+  // A host that declares no engines.bun, so nothing refuses early; Bun fails the way 1.3.x does on a newer lockfile.
+  writeFileSync(join(shim, 'bun'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${bunLog}'\n`
+    + `if [ "$1" = --version ]; then echo 1.3.14; exit 0; fi\necho 'error: Unknown lockfile version' >&2; exit 1\n`);
+  const r = install();
+  expect(r.status).toBe(3);
+  expect(r.stderr).toContain('E_HOST_INSTALL');
+  expect(r.stderr).toContain('with Bun 1.3.14');
+  expect(r.stderr).toContain('bun.lock declares the same dependency ranges as package.json');
+  expect(r.stderr).toContain('If Bun reported "Unknown lockfile version", Bun 1.3.14 is too old to read this lockfile: upgrade Bun');
+  expect(r.stderr).not.toContain('E_HOST_LOCKFILE_STALE');
+});
+
+test('R1-3 a range-only difference is a possible cause, not a known stale lockfile', () => {
+  // Bun accepts a changed range the locked version still satisfies.
+  writePackage({ dep: 'file:vendor/dep' }); git('commit', '-qam', 'Respell the range without relocking');
+  const ok = install(); if (ok.status) console.error(ok.stdout, ok.stderr);
+  expect(ok.status).toBe(0);
+  // When Bun then fails for another reason (a registry outage, say), cook does not blame the lockfile.
+  rmSync(out, { recursive: true, force: true });
+  writeFileSync(join(shim, 'bun'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${bunLog}'\necho 'error: ConnectionRefused' >&2; exit 1\n`);
+  const r = install();
+  expect(r.status).toBe(3);
+  expect(r.stderr).toContain('E_HOST_INSTALL');
+  expect(r.stderr).not.toContain('E_HOST_LOCKFILE_STALE');
+  expect(r.stderr).toContain('possible cause: bun.lock records other ranges than package.json (dependencies.dep: package.json "file:vendor/dep", bun.lock "file:./vendor/dep")');
+});
+
+test('R1-5 warns when a kept host checkout has a bun.lock that differs from its commit', () => {
+  expect(install().status).toBe(0);
+  const kept = install(); expect(kept.status).toBe(0);
+  expect(kept.stdout).toContain('unchanged connectome-host');
+  expect(kept.stdout + kept.stderr).not.toContain('differs from');
+  // An install made before frozen installs could have rewritten the lockfile.
+  writeFileSync(join(out, 'app/bun.lock'), readFileSync(join(out, 'app/bun.lock'), 'utf8') + '\n');
+  const rewritten = install(); expect(rewritten.status).toBe(0);
+  expect(rewritten.stdout).toContain('unchanged connectome-host');
+  expect(rewritten.stdout + rewritten.stderr).toContain(`${join(out, 'app')}/bun.lock differs from connectome-host commit`);
+  expect(rewritten.stdout + rewritten.stderr).toContain(`delete ${join(out, 'app')} and re-run`);
 });

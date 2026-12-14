@@ -63,7 +63,11 @@ function refused(code: string, extra?: string[]) {
 beforeEach(() => {
   snapshots = new Set();
   dir = layoutTestDirectory('cook-local-input-test-'); repo = join(dir, 'host'); mkdirSync(repo);
-  git(['init', '-b', 'main']); git(['config', 'user.name', 'Fixture']); git(['config', 'user.email', 'fixture@example.org']); host();
+  git(['init', '-b', 'main']); git(['config', 'user.name', 'Fixture']); git(['config', 'user.email', 'fixture@example.org']);
+  // Every host install needs a committed lockfile, --host-dependency ones too (R1-4).
+  // This one records the unpinned range; the pinned install re-resolves it.
+  writeFileSync(join(repo, 'bun.lock'), JSON.stringify({ lockfileVersion: 1, workspaces: { '': { name: 'synthetic-host', dependencies: { 'fixture-local-input': '^1.0.0' } } }, packages: {} }));
+  git(['add', 'bun.lock']); host();
   out = join(dir, 'install'); recipe = join(dir, 'recipe.json'); archive = join(dir, 'input.tgz');
   writeFileSync(recipe, JSON.stringify({ name: 'Synthetic', agent: { systemPrompt: 'Test only' } }));
   mkdirSync(join(dir, 'staging'));
@@ -915,9 +919,6 @@ test('merge dependency interaction: split roots keep pinned snapshots and all lo
   expect(omitted.status).not.toBe(0); expect(omitted.stderr).toContain('E_HOST_DEPENDENCY_REINSTALL');
   expect(readFileSync(lockPath, 'utf8')).toBe(before);
   // Drop restores upstream ranges; a local no-op build avoids any registry I/O.
-  // The unpinned host installs frozen, so upstream must commit its lockfile.
-  writeFileSync(join(repo, 'bun.lock'), JSON.stringify({ lockfileVersion: 1, workspaces: { '': { name: 'synthetic-host', dependencies: { 'fixture-local-input': '^1.0.0' } } }, packages: {} }));
-  git(['add', 'bun.lock']); git(['commit', '-m', 'Commit lockfile']);
   writeFileSync(bun, `#!/bin/sh\nif [ "$1" = --version ]; then exec '${realBun}' --version; fi\nexit 0\n`);
   expect(install([...args, '--drop-host-dependencies']).status).toBe(0);
   const dropped = JSON.parse(readFileSync(lockPath, 'utf8'));
@@ -955,10 +956,22 @@ test('merge dependency interaction: failed split pin reinstall retains incomplet
   expect(failed.hostDependencies[0].sha256).toBe(digest);
   expect(failed.launch.userUnit).toBe(join(out, 'example.service'));
   expect(statSync(lockPath).mode & 0o7777).toBe(0o600);
-  expect(existsSync(join(out, 'app'))).toBe(false);
+  // The previous pinned checkout is put back (R1-1), still pointing at its retained snapshot.
+  expect(JSON.parse(readFileSync(join(out, 'app/package.json'), 'utf8')).dependencies['fixture-local-input']).toBe('file:' + failed.hostDependencies[0].snapshot);
+  expect(existsSync(failed.hostDependencies[0].snapshot)).toBe(true);
+  expect(existsSync(join(out, '.app.cook-previous'))).toBe(false);
   expect(JSON.parse(readFileSync(join(out, '.cook-layout.json'), 'utf8')).phase).toBe('installing');
   const run = spawnSync(realBun, [resolve('bin/cook'), 'run', out], { encoding: 'utf8' });
   expect(run.status).toBe(1); expect(run.stderr).toContain('last install failed');
   resetBun(); expect(install(pinned).status).toBe(0);
   expect(JSON.parse(readFileSync(lockPath, 'utf8')).incomplete).toBeUndefined();
+});
+
+test('R1-4 a pinned install of a host that commits no lockfile is refused before package.json is edited', () => {
+  git(['rm', '-q', 'bun.lock']); git(['commit', '-m', 'Drop lockfile']);
+  const r = install();
+  expect(r.status).toBe(3);
+  expect(r.stderr).toContain('E_HOST_LOCKFILE_MISSING');
+  expect(r.stdout).not.toContain('building');
+  expect(existsSync(join(out, 'app'))).toBe(false);
 });

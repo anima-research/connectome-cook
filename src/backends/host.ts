@@ -35,7 +35,7 @@ import { applyHostDependencies, assertHostDependencyReinstall, parseHostDependen
  */
 
 import { execFileSync, execSync } from 'node:child_process';
-import { chmodSync, cpSync, existsSync, lstatSync, readFileSync, mkdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, lstatSync, readFileSync, mkdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import promptsLib from 'prompts';
 import { repositoryIndependentGitEnv } from '../git-env.js';
@@ -255,21 +255,83 @@ function dependencyEntries(value: unknown): Record<string, unknown> {
 }
 
 /** Bun's --frozen-lockfile does not refuse a missing lockfile: it resolves
- *  every version afresh and writes nothing. Refuse that here, before Bun runs,
- *  whatever package.json declares: a host with no dependencies must still
- *  commit a lockfile. A bun.lock or bun.lockb file (symlinks followed) is all
- *  that is checked; Bun judges its contents. */
+ *  every version afresh and writes nothing. Refuse that here, before Bun runs
+ *  and before --host-dependency edits package.json, whatever package.json
+ *  declares. A host with no dependencies is therefore not supported: Bun writes
+ *  no lockfile for it and refuses a frozen install of a hand-written one. A
+ *  bun.lock or bun.lockb file (symlinks followed) is all that is checked; Bun
+ *  judges its contents. */
 function assertHostLockfile(action: CloneAction, commit: string): void {
   if (HOST_LOCKFILES.some(name => statSync(join(action.target, name), { throwIfNoEntry: false })?.isFile())) return;
   throw new Error(`E_HOST_LOCKFILE_MISSING: connectome-host ${action.url} at ${commit.slice(0, 12)} commits no bun.lock; `
     + `${LOCKFILE_REMEDY} ${action.url}`);
 }
 
-/** Declared ranges that differ between package.json and the root workspace of a
- *  text bun.lock. Diagnostic only (after Bun has already refused): Bun itself
- *  decides staleness and may accept a changed range its locked version still
- *  satisfies. Undefined when there is nothing comparable (bun.lockb, unreadable). */
-export function hostLockfileDrift(checkout: string): string[] | undefined {
+/** The Bun on PATH, checked against the checkout's engines.bun. */
+export interface HostBunCheck {
+  version?: string | undefined;
+  range?: string | undefined;
+}
+
+/** Compare the Bun the host install will run with the checkout's engines.bun,
+ *  before it runs. A Bun too old for the lockfile format ignores bun.lock and
+ *  then fails the frozen install as if the lockfile were stale. Selected
+ *  engines (--bun-path) are already checked by engine preflight, so this covers
+ *  the PATH Bun only. Without a declared range there is nothing to compare;
+ *  when the version cannot be read (or semver cannot be loaded) cook warns and
+ *  lets Bun report. semver is loaded lazily, as for the other host checks. */
+async function checkHostBun(
+  action: CloneAction, commit: string, env: NodeJS.ProcessEnv, commands: PinnedCommands | undefined,
+): Promise<HostBunCheck> {
+  let range: unknown;
+  try { range = (JSON.parse(readFileSync(join(action.target, 'package.json'), 'utf8')) as { engines?: { bun?: unknown } } | null)?.engines?.bun; }
+  catch { range = undefined; }
+  if (typeof range !== 'string') return {};
+  const output = await bunVersionOutput(action.target, env, commands);
+  if (output === undefined) {
+    log.warn(`could not run \`bun --version\`: Bun was not checked against connectome-host's engines.bun ${JSON.stringify(range)}`);
+    return { range };
+  }
+  const semver = await import('semver').catch(() => undefined);
+  if (!semver) {
+    log.warn(`cannot load semver (run bun install in cook's checkout): Bun was not checked against connectome-host's engines.bun ${JSON.stringify(range)}`);
+    return { version: output || undefined, range };
+  }
+  const version = semver.valid(output);
+  if (!version || !semver.validRange(range)) {
+    log.warn(`cannot compare Bun ${JSON.stringify(output)} with connectome-host's engines.bun ${JSON.stringify(range)}; Bun was not checked`);
+    return { version: output || undefined, range };
+  }
+  if (!semver.satisfies(version, range, { includePrerelease: true })) {
+    throw new Error(`E_HOST_BUN_VERSION: Bun ${version} (\`bun\` on PATH) does not satisfy connectome-host's engines.bun `
+      + `${JSON.stringify(range)} at ${commit.slice(0, 12)}; upgrade Bun, or select one that satisfies it with --bun-path and --node-path, `
+      + 'and re-run. Its bun.lock may be in a format this Bun cannot read: do not regenerate it with this Bun.');
+  }
+  return { version, range };
+}
+
+/** `bun --version` as the host install would resolve `bun` (same cwd, env and
+ *  spawn path); undefined when it cannot be run. */
+async function bunVersionOutput(cwd: string, env: NodeJS.ProcessEnv, commands: PinnedCommands | undefined): Promise<string | undefined> {
+  try {
+    return (commands
+      ? await commands.run('bun', ['--version'], cwd, false, env)
+      : execSync('bun --version', { cwd, env, encoding: 'utf8', timeout: 10000, stdio: ['ignore', 'pipe', 'pipe'] })).trim();
+  } catch { return undefined; }
+}
+
+/** Differences between package.json and the root workspace of a text bun.lock.
+ *  `names` are dependencies one side lists and the other does not: Bun must
+ *  change the lockfile for those, so a frozen install cannot succeed. `ranges`
+ *  are changed ranges, which Bun accepts when the locked version still
+ *  satisfies them. Undefined when there is nothing comparable (bun.lockb,
+ *  unreadable). Diagnostic only: Bun itself decides. */
+export interface HostLockfileDrift {
+  names: string[];
+  ranges: string[];
+}
+
+export function hostLockfileDrift(checkout: string): HostLockfileDrift | undefined {
   let pkg: Record<string, unknown>, root: Record<string, unknown>;
   try {
     pkg = JSON.parse(readFileSync(join(checkout, 'package.json'), 'utf8'));
@@ -277,32 +339,44 @@ export function hostLockfileDrift(checkout: string): string[] | undefined {
     root = lock.workspaces![''] as Record<string, unknown>;
     if (!pkg || typeof pkg !== 'object' || !root || typeof root !== 'object') return undefined;
   } catch { return undefined; }
-  const drift: string[] = [];
+  const drift: HostLockfileDrift = { names: [], ranges: [] };
   for (const section of DEPENDENCY_SECTIONS) {
     const declared = dependencyEntries(pkg[section]), locked = dependencyEntries(root[section]);
     for (const name of new Set([...Object.keys(declared), ...Object.keys(locked)])) {
       const want = declared[name], have = locked[name];
       if (want === have) continue;
-      drift.push(have === undefined ? `${section}.${name} ${JSON.stringify(want)} not in bun.lock`
-        : want === undefined ? `${section}.${name} in bun.lock but not package.json`
-        : `${section}.${name}: package.json ${JSON.stringify(want)}, bun.lock ${JSON.stringify(have)}`);
+      if (have === undefined) drift.names.push(`${section}.${name} ${JSON.stringify(want)} not in bun.lock`);
+      else if (want === undefined) drift.names.push(`${section}.${name} in bun.lock but not package.json`);
+      else drift.ranges.push(`${section}.${name}: package.json ${JSON.stringify(want)}, bun.lock ${JSON.stringify(have)}`);
     }
   }
   return drift;
 }
 
-/** Replace a failed frozen install's bare exit status with what the operator can do. */
-function frozenInstallError(action: CloneAction, commit: string, err: unknown): Error {
+function listed(items: string[]): string {
+  return items.slice(0, 5).join('; ') + (items.length > 5 ? `; and ${items.length - 5} more` : '');
+}
+
+/** Replace a failed frozen install's bare exit status with what the operator
+ *  can do. cook does not capture Bun's output, so it names a stale lockfile
+ *  only when the files themselves show it (a dependency added or removed
+ *  without relocking); anything else is E_HOST_INSTALL with the possible causes. */
+function frozenInstallError(action: CloneAction, commit: string, err: unknown, drift: HostLockfileDrift | undefined, bun: HostBunCheck): Error {
   const cause = err instanceof Error ? err.message.split('\n')[0] : String(err);
-  const drift = hostLockfileDrift(action.target);
-  if (drift?.length) {
-    const shown = drift.slice(0, 5).join('; ') + (drift.length > 5 ? `; and ${drift.length - 5} more` : '');
+  if (drift?.names.length) {
     return new Error(`E_HOST_LOCKFILE_STALE: bun install --frozen-lockfile failed and connectome-host's bun.lock at ${commit.slice(0, 12)} `
-      + `does not match its package.json (${shown}); see Bun's output above. ${LOCKFILE_REMEDY} ${action.url}`);
+      + `does not list the dependencies its package.json declares (${listed([...drift.names, ...drift.ranges])}); see Bun's output above. `
+      + `${LOCKFILE_REMEDY} ${action.url}`);
   }
-  return new Error(`E_HOST_INSTALL: bun install --frozen-lockfile failed (${cause}); see Bun's output above. `
-    + `If it reports "lockfile had changes, but lockfile is frozen", ${LOCKFILE_REMEDY} ${action.url}. `
-    + 'Otherwise fix the reported problem (network, registry, engine) and re-run.');
+  const bunName = bun.version ? `Bun ${bun.version}` : 'this Bun';
+  const parts = [`E_HOST_INSTALL: bun install --frozen-lockfile failed (${cause})${bun.version ? ` with Bun ${bun.version}` : ''}; see Bun's output above.`];
+  if (drift?.ranges.length) parts.push(`A possible cause: bun.lock records other ranges than package.json (${listed(drift.ranges)}), which Bun accepts only when the locked versions still satisfy them.`);
+  else if (drift) parts.push('bun.lock declares the same dependency ranges as package.json.');
+  parts.push(`If Bun reported "Unknown lockfile version", ${bunName} is too old to read this lockfile: upgrade Bun`
+    + `${bun.range ? ` (connectome-host declares engines.bun ${JSON.stringify(bun.range)})` : ''} and do not regenerate bun.lock with it.`);
+  parts.push(`If it reported only "lockfile had changes, but lockfile is frozen", ${LOCKFILE_REMEDY} ${action.url}.`);
+  parts.push('Otherwise fix the reported problem (network, registry) and re-run.');
+  return new Error(parts.join(' '));
 }
 
 /** Render the confirm-gate preview. Pure (string). */
@@ -403,6 +477,8 @@ interface CloneContext {
   commands?: PinnedCommands | undefined;
   /** Operator-selected Bun for the host install; PATH lookup otherwise. */
   bun?: string | undefined;
+  /** Its version, as engine preflight observed it. */
+  bunVersion?: string | undefined;
 }
 
 /** Execute one clone+build action. Throws on failure; the caller removes
@@ -478,14 +554,21 @@ async function executeClone(
     : execFileSync('git', ['rev-parse', 'HEAD'], { env, cwd: action.target }).toString().trim(), action.key);
 
   beforeBuild?.();
+  const isHost = action.role === 'connectome-host' && !!action.buildCommand;
+  let bun: HostBunCheck = {};
+  if (isHost) {
+    // Both host installs, before --host-dependency edits package.json.
+    assertHostLockfile(action, commit);
+    // Selected engines were checked against engines.bun by engine preflight.
+    if (!context.bun) bun = await checkHostBun(action, commit, buildEnv, commands);
+  }
   if (dependencies?.length) {
     applyHostDependencies(action.target, dependencies);
     onDependencyMutation?.();
   }
   if (action.buildCommand) {
-    const installArgs = action.role === 'connectome-host' ? action.installArgs ?? hostInstallArgs(!!dependencies?.length) : undefined;
+    const installArgs = isHost ? action.installArgs ?? hostInstallArgs(!!dependencies?.length) : undefined;
     const frozen = installArgs?.includes('--frozen-lockfile') ?? false;
-    if (frozen) assertHostLockfile(action, commit);
     log.step(`building ${log.dim(action.target)}: ${action.buildCommand}`);
     try {
       // The fixed host build needs no shell: Bun itself must be the direct child
@@ -498,7 +581,11 @@ async function executeClone(
         env: buildEnv,
       });
     } catch (err) {
-      throw frozen ? frozenInstallError(action, commit, err) : err;
+      if (!frozen) throw err;
+      const drift = hostLockfileDrift(action.target);
+      // Name the Bun only where its version is part of the advice.
+      if (!drift?.names.length && !bun.version && !context.bun) bun = { ...bun, version: await bunVersionOutput(action.target, buildEnv, commands) };
+      throw frozenInstallError(action, commit, err, drift, context.bun ? { version: context.bunVersion } : bun);
     }
   }
   if (dependencies?.length) verifyHostDependencyResolutions(action.target, dependencies);
@@ -840,6 +927,46 @@ function assertRuntimeCodeTarget(installDir: string, target: string, unitPaths: 
   }
 }
 
+/** Where an existing host checkout waits while its replacement installs. Same
+ *  directory, so the rename back is atomic and node_modules paths stay valid. */
+export function previousCheckoutPath(target: string): string {
+  return join(dirname(target), `.${basename(target)}.cook-previous`);
+}
+
+/** Move an existing host checkout aside before it is replaced; the caller
+ *  renames it back if the replacement fails and deletes it once it succeeds.
+ *  A copy left by an interrupted run is put back when the checkout itself is
+ *  missing (it is the last one that was in place), and discarded otherwise.
+ *  A target that is not a directory is left for executeClone to remove. */
+function setAsidePreviousCheckout(target: string): string | undefined {
+  const previous = previousCheckoutPath(target);
+  const leftover = lstatSync(previous, { throwIfNoEntry: false });
+  if (leftover) {
+    if (leftover.isDirectory() && !lstatSync(target, { throwIfNoEntry: false })) renameSync(previous, target);
+    else rmSync(previous, { recursive: true, force: true });
+  }
+  if (!lstatSync(target, { throwIfNoEntry: false })?.isDirectory()) return undefined;
+  renameSync(target, previous);
+  return previous;
+}
+
+/** A kept host checkout may predate frozen installs, when `bun install` could
+ *  rewrite bun.lock. Warn (never fail) when its lockfile differs from its commit. */
+async function warnRewrittenHostLockfile(action: CloneAction, commit: string, commands: PinnedCommands | undefined): Promise<void> {
+  // Read-only: no optional index refresh, no diff drivers.
+  const args = ['--no-optional-locks', 'status', '--porcelain', '--untracked-files=all', '--', ...HOST_LOCKFILES];
+  let status: string;
+  try {
+    status = commands
+      ? await commands.run('git', args, action.target, false, repositoryIndependentGitEnv())
+      : execFileSync('git', args, { env: repositoryIndependentGitEnv(), cwd: action.target, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  } catch { return; }
+  if (!status.trim()) return;
+  log.warn(`${action.target}/bun.lock differs from connectome-host commit ${commit.slice(0, 12)}: an earlier install rewrote it, `
+    + 'so this checkout may use other dependency versions than the committed lockfile. To install exactly the committed versions, '
+    + `delete ${action.target} and re-run cook install.`);
+}
+
 /** Materialization starts only after engine inspection has succeeded. */
 async function materializeHost(
   plan: InstallPlan,
@@ -1083,9 +1210,12 @@ async function materializeHost(
         log.error(`${action.key}: cannot read full checkout commit — refusing reconcile`);
         return { exitCode: 3, outDir: installDir };
       }
+      if (action.role === 'connectome-host') await warnRewrittenHostLockfile(action, commit, commands);
     } else {
+      const isHost = action.role === 'connectome-host';
+      // Keep the working host until its replacement has installed.
+      const previous = isHost ? setAsidePreviousCheckout(action.target) : undefined;
       try {
-        const isHost = action.role === 'connectome-host';
         commit = (await executeClone(action, plan.values, buildEnv, {
           sourceDir: isHost ? checked?.sourceDir : undefined,
           beforeBuild: recheck,
@@ -1094,6 +1224,7 @@ async function materializeHost(
           preparedCheckout: isHost ? dependencies?.checkout : undefined,
           commands,
           bun: engines?.bun.path,
+          bunVersion: engines?.bun.version,
         })).commit;
       } catch (err) {
         log.error(
@@ -1103,8 +1234,16 @@ async function materializeHost(
         // of a stale lock entry + existing dir passing the reconcile check.
         assertCodeTarget(action.target);
         rmSync(action.target, { recursive: true, force: true });
+        if (previous) {
+          renameSync(previous, action.target);
+          // The restored checkout does not use this attempt's package.json edits.
+          keepSnapshots = false;
+          log.warn(`restored the previous connectome-host checkout at ${action.target}; `
+            + `${LOCKFILE_NAME} stays marked incomplete, so the next install reinstalls it`);
+        }
         return { exitCode: 3, outDir: installDir };
       }
+      if (previous) rmSync(previous, { recursive: true, force: true });
     }
     if (action.role === 'connectome-host') {
       chCommit = commit;
