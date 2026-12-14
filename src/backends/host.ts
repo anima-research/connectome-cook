@@ -932,9 +932,10 @@ function assertRuntimeCodeTarget(installDir: string, target: string, unitPaths: 
  *
  *  Invariant: while this directory exists it is the last working host, and
  *  the checkout at the target is unproven. Only a completed install discards
- *  it (renaming it to discardedCheckoutPath first, so the discard is atomic);
- *  every unsuccessful exit, and the next run after an interruption, puts it
- *  back over whatever the target holds. */
+ *  it, renaming it to discardedCheckoutPath first so a partial discard is never
+ *  restored; the next install removes a discardedCheckoutPath left by a failed
+ *  or interrupted discard. Every unsuccessful exit, and the next run after an
+ *  interruption, puts it back over whatever the target holds. */
 export function previousCheckoutPath(target: string): string {
   return join(dirname(target), `.${basename(target)}.cook-previous`);
 }
@@ -954,7 +955,6 @@ function restorePreviousCheckout(target: string): void {
  *  host, so it is restored first. A target that is not a directory is left for
  *  executeClone to remove. */
 function setAsidePreviousCheckout(target: string): boolean {
-  rmSync(discardedCheckoutPath(target), { recursive: true, force: true });
   const leftover = lstatSync(previousCheckoutPath(target), { throwIfNoEntry: false });
   if (leftover?.isDirectory()) {
     restorePreviousCheckout(target);
@@ -1054,15 +1054,18 @@ async function materializeHost(
    *  incomplete (no lock if it had none), so the next run reinstalls it. */
   const restoreSetAside = () => {
     if (setAside === undefined) return;
-    assertCodeTarget(setAside);
-    restorePreviousCheckout(setAside);
+    const target = setAside;
+    assertCodeTarget(target);
+    restorePreviousCheckout(target);
+    // Restored: nothing may remove it now, so a repeated cleanup after a failure
+    // below is a no-op. The restored checkout does not use this attempt's
+    // package.json edits.
+    setAside = undefined;
+    keepSnapshots = false;
     if (existingLockOnDisk) markIncomplete();
     else rmSync(join(installDir, LOCKFILE_NAME), { force: true });
-    log.warn(`restored the previous connectome-host checkout at ${setAside}; `
+    log.warn(`restored the previous connectome-host checkout at ${target}; `
       + `${LOCKFILE_NAME} stays marked incomplete, so the next install reinstalls it`);
-    setAside = undefined;
-    // The restored checkout does not use this attempt's package.json edits.
-    keepSnapshots = false;
   };
   const cleanup = () => {
     dependencies?.cleanup();
@@ -1234,6 +1237,9 @@ async function materializeHost(
       ? () => { engines = checked.recheck(action.target); } : undefined;
     // Outside the clone catch: a refusal must never trigger target cleanup.
     assertCodeTarget(action.target);
+    // A discard that failed or was interrupted after an earlier install
+    // succeeded leaves this; remove it on every install, a reuse included.
+    if (action.role === 'connectome-host') rmSync(discardedCheckoutPath(action.target), { recursive: true, force: true });
     let commit: string | undefined;
     if (canReuse(action)) {
       try { recheck?.(); }

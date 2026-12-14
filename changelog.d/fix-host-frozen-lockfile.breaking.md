@@ -4,10 +4,12 @@
   `bun.lock`, and `<installDir>/app/bun.lock` is no longer rewritten. The
   install preview shows the command. A reinstall now keeps the existing
   `app/` (as `.app.cook-previous`) until the whole install has succeeded,
-  and puts it back when the install is refused or fails at any step
-  (`connectome.lock` stays marked incomplete, so the next run reinstalls).
-  If cook is interrupted, the next run puts the set-aside copy back before
-  doing anything else with `app/`.
+  and puts it back when the install is refused or the clone, the build or
+  writing the install's outputs fails (`connectome.lock` stays marked
+  incomplete, so the next run reinstalls). If cook is interrupted before
+  that, the next run puts the set-aside copy back before doing anything else
+  with `app/`. Restoring and discarding the copy are themselves best-effort:
+  a crash or I/O error during either can still lose the old copy.
   - **Who needs to act:**
     - Anyone installing a connectome-host ref whose `bun.lock` was not
       regenerated after a `package.json` change. cook now stops instead of

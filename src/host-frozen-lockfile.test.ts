@@ -221,6 +221,79 @@ test('R1-1 a checkout set aside by an interrupted run is put back, over whatever
   expect(existsSync(aside)).toBe(false);
 });
 
+/** A `bun --preload` module for bin/cook that injects a filesystem fault. */
+function faultPreload(name: string, body: string): string {
+  const path = join(dir, `${name}.ts`);
+  writeFileSync(path, `import { spyOn } from 'bun:test';\nimport * as fs from 'node:fs';\n${body}\n`);
+  return path;
+}
+function installWith(preload: string, ref = 'main') {
+  return spawnSync(realBun, ['--preload', preload, resolve('bin/cook'), 'install', recipe, '--out', out, '--ch-repo', repo, '--ch-ref', ref, '--no-prompts', '--yes'], {
+    encoding: 'utf8', env: { ...process.env, PATH: shim + ':' + process.env.PATH },
+  });
+}
+
+test('R1-1 a failed lock write after the restore does not undo the restore', () => {
+  expect(install().status).toBe(0);
+  const app = join(out, 'app');
+  writeFileSync(join(app, 'working-marker'), 'installed');
+  git('checkout', '-q', '-b', 'no-lockfile'); git('rm', '-q', 'bun.lock'); git('commit', '-qm', 'Drop lockfile'); git('checkout', '-q', 'main');
+  // Publishing connectome.lock fails (EIO) once the set-aside checkout has been renamed back.
+  const preload = faultPreload('lock-write-fails-after-restore', `
+    const rename = fs.renameSync; let restored = false;
+    spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (restored && String(to).endsWith('connectome.lock')) throw Object.assign(new Error('injected EIO'), { code: 'EIO' });
+      rename(from, to);
+      if (String(from).endsWith('.app.cook-previous')) restored = true;
+    });`);
+  const r = installWith(preload, 'no-lockfile');
+  expect(r.status).not.toBe(0);
+  expect(r.stderr).toContain('E_HOST_LOCKFILE_MISSING');
+  expect(r.stderr).toContain('injected EIO');
+  expect(readFileSync(join(app, 'working-marker'), 'utf8')).toBe('installed');
+  expect(existsSync(join(app, 'node_modules/dep/package.json'))).toBe(true);
+  expect(existsSync(join(out, '.app.cook-previous'))).toBe(false);
+  // The lock was already marked incomplete before the clone, so the next run reinstalls.
+  expect(JSON.parse(readFileSync(join(out, 'connectome.lock'), 'utf8')).incomplete).toBe(true);
+  const again = install(); if (again.status) console.error(again.stdout, again.stderr);
+  expect(again.status).toBe(0);
+  expect(again.stdout).not.toContain('unchanged connectome-host');
+});
+
+test('R1-1 a copy left by a failed or killed discard is removed by the next install, including a reuse', () => {
+  expect(install().status).toBe(0);
+  const app = join(out, 'app'), discarded = join(out, '.app.cook-discarded');
+  writeFileSync(join(app, 'working-marker'), 'installed');
+  git('checkout', '-q', '-b', 'next'); writeFileSync(join(repo, 'new-marker'), 'replacement'); git('add', '-A'); git('commit', '-qm', 'Next');
+  git('checkout', '-q', 'main');
+  // Deleting the old copy fails, or cook is killed, after part of it is already gone.
+  for (const fault of ['throw Object.assign(new Error(\'injected EIO\'), { code: \'EIO\' });', 'process.kill(process.pid, \'SIGKILL\');']) {
+    const preload = faultPreload('discard-fails', `
+      const rm = fs.rmSync;
+      spyOn(fs, 'rmSync').mockImplementation((path, options) => {
+        if (String(path).endsWith('.app.cook-discarded') && fs.existsSync(path + '/working-marker')) {
+          rm(path + '/working-marker'); ${fault}
+        }
+        return rm(path, options);
+      });`);
+    const ref = fault.startsWith('throw') ? 'next' : 'main';
+    const failed = installWith(preload, ref);
+    expect(failed.status === 0).toBe(false);
+    expect(existsSync(discarded)).toBe(true);
+    expect(existsSync(join(out, '.app.cook-previous'))).toBe(false);
+    // The new host is installed and its lock complete; only the old copy is partly lost.
+    expect(existsSync(join(app, 'new-marker'))).toBe(ref === 'next');
+    expect(JSON.parse(readFileSync(join(out, 'connectome.lock'), 'utf8')).incomplete).toBeUndefined();
+    // The same ref again is a reuse, and still removes the leftover.
+    const again = install([], ref); if (again.status) console.error(again.stdout, again.stderr);
+    expect(again.status).toBe(0);
+    expect(again.stdout).toContain('unchanged connectome-host');
+    expect(existsSync(discarded)).toBe(false);
+    expect(existsSync(join(app, 'new-marker'))).toBe(ref === 'next');
+    writeFileSync(join(app, 'working-marker'), 'installed');
+  }
+});
+
 test('R1-2 refuses a Bun older than the host declares before installing, advising an upgrade', () => {
   writeFileSync(join(repo, 'package.json'), JSON.stringify({ name: 'synthetic-host', version: '1.0.0', engines: { bun: '>=1.4.3' }, dependencies: { dep: 'file:./vendor/dep' } }, null, 2));
   lockAndCommit('Declare engines.bun');
