@@ -975,3 +975,18 @@ test('R1-4 a pinned install of a host that commits no lockfile is refused before
   expect(r.stdout).not.toContain('building');
   expect(existsSync(join(out, 'app'))).toBe(false);
 });
+test('R1-2 a pinned install checks the PATH Bun against engines.bun before editing package.json', () => {
+  writeFileSync(join(repo, 'package.json'), JSON.stringify({ name: 'synthetic-host', version: '1.0.0', engines: { bun: '>=1.4.3' }, dependencies: { 'fixture-local-input': '^1.0.0' } }));
+  git(['commit', '-am', 'Declare engines.bun']);
+  const calls = join(dir, 'bun-calls');
+  writeFileSync(join(shim, 'bun'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${calls}'\nif [ "$1" = --version ]; then echo 1.3.14; exit 0; fi\nexit 99\n`);
+  const r = install();
+  expect(r.status).toBe(3);
+  expect(r.stderr).toContain('E_HOST_BUN_VERSION: Bun 1.3.14');
+  expect(readFileSync(calls, 'utf8')).toBe('--version\n');
+  expect(existsSync(join(out, 'app'))).toBe(false);
+  // A satisfying Bun installs the pin as before.
+  writeFileSync(join(shim, 'bun'), `#!/bin/sh\nexec env BUN_INSTALL_CACHE_DIR='${join(dir, "cache")}' '${realBun}' "$@" --offline\n`);
+  const ok = install(); if (ok.status) console.error(ok.stdout, ok.stderr);
+  expect(ok.status).toBe(0);
+});
