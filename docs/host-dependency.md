@@ -119,12 +119,19 @@ This does not sandbox trusted host/package code. There is no registry fallback
 for the selected name and no post-build overlay. Other names may still use
 registries; this is not a frozen/offline closure of every dependency.
 Without `--host-dependency`, cook installs the host with
-`bun install --frozen-lockfile` and refuses an out-of-date `bun.lock`. A host
-checkout with neither `bun.lock` nor `bun.lockb` is refused before Bun runs
-(`E_HOST_LOCKFILE_MISSING`), whatever its package.json declares: a host with no
-dependencies must still commit a lockfile.
+`bun install --frozen-lockfile` and refuses an out-of-date `bun.lock`.
 With `--host-dependency`, the package.json edits above change what the lockfile must record, so
-that install runs plain `bun install` and the backstop above checks its result.
+that install runs plain `bun install` and the backstop above checks its result
+for the pinned names only; other packages may resolve to other versions than
+the committed lockfile records.
+Both installs require the host checkout to commit `bun.lock` or `bun.lockb`,
+and refuse one that commits neither (`E_HOST_LOCKFILE_MISSING`) before
+package.json is edited or Bun runs, whatever its package.json declares. A host
+with no dependencies is therefore not supported in host mode: Bun writes no
+lockfile for it and refuses a frozen install of a hand-written one. When the
+host declares `engines.bun`, the `bun` on `PATH` must satisfy it
+(`E_HOST_BUN_VERSION`); a Bun older than the lockfile format would otherwise
+ignore bun.lock.
 
 Successful installs write `connectome.lock` version 2. Its optional
 `hostDependencies` array records

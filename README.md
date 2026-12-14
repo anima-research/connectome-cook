@@ -222,8 +222,17 @@ Host installs: [operator-selected engine preflight](docs/host-engines.md),
 [static systemd user-unit export](docs/host-user-unit.md) and
 [opt-in split layout and manual handoff](docs/host-layout.md).
 connectome-host is installed with `bun install --frozen-lockfile` from its
-committed lockfile; a checkout with neither `bun.lock` nor `bun.lockb` is
-refused before Bun runs, so a host with no dependencies must still commit one.
+committed lockfile, unless `--host-dependency` is used (that install re-resolves,
+see [docs/host-dependency.md](docs/host-dependency.md)). Either way, a checkout
+with neither `bun.lock` nor `bun.lockb` is refused before Bun runs, so a host
+with no dependencies is not supported in host mode: Bun writes no lockfile for
+it and refuses a frozen install of a hand-written one. When the host declares
+`engines.bun`, the `bun` on `PATH` must satisfy it (upgrade Bun, or select one
+with `--bun-path` and `--node-path`). A ref change keeps the existing `app/` until the new
+checkout has installed, and puts it back if that fails. An install whose
+`app/bun.lock` differs from its commit (an earlier `bun install` rewrote it) is
+kept with a warning: delete `<installDir>/app` and re-run to install exactly
+the committed versions.
 
 ## What gets generated
 
@@ -240,7 +249,7 @@ refused before Bun runs, so a host with no dependencies must still commit one.
     └── <each-walked-recipe>.json    # lowered configurations (overlays applied, source → sourceMeta)
 
 <installDir>/                # cook install (host backend)
-├── app/                     # connectome-host checkout (bun install --frozen-lockfile'd; extensions under app/extensions/)
+├── app/                     # connectome-host checkout (bun install --frozen-lockfile'd unless --host-dependency; extensions under app/extensions/)
 ├── <repo-basename>/         # MCP source checkouts (mirrors the container layout)
 ├── recipes/                 # lowered configurations with host-absolute paths
 ├── .env                     # shell-sourceable operator values (mode 0600)
