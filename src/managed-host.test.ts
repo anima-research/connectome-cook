@@ -564,6 +564,19 @@ for (const target of ['.cook-engines', 'example.service']) {
   });
 }
 
+for (const target of ['.app.cook-previous', '.app.cook-discarded']) {
+  test(`COOK-22 R2-5 split layout refuses the host rollback path ${target} as a code target before build`, () => {
+    const original = JSON.parse(readFileSync(recipe, 'utf8'));
+    original.mcpServers.local.source = { url: repo, install: { run: 'true', runtime: 'custom' }, inContainer: { path: '/' + target } };
+    writeFileSync(recipe, JSON.stringify(original));
+    const result = install(['--layout', layoutFile(), '--bun-path', bun, '--node-path', node]);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain(`E_HOST_LAYOUT: code target ${join(out, target)}`);
+    expect(result.stdout).not.toContain('Host install plan');
+    expect(existsSync(out)).toBe(false);
+  });
+}
+
 for (const scenario of [
   { name: 'reviewer repro', copy: false, relativeHint: false, child: false, reexport: false, changeEngine: false },
   { name: 'relative retained hint and descendant', copy: false, relativeHint: true, child: true, reexport: false, changeEngine: false },

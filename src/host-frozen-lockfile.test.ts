@@ -209,8 +209,8 @@ test('R1-1 a checkout set aside by an interrupted run is put back, over whatever
     expect(existsSync(join(app, 'node_modules/dep/package.json'))).toBe(true);
     expect(existsSync(aside)).toBe(false);
   }
-  // Interrupted after the new lock was written but before the copy was discarded: the lock no
-  // longer describes app/, so the host is not kept as unchanged but restored and reinstalled.
+  // A complete lock next to a set-aside copy, but app/ is not the checkout the lock names (here not a
+  // checkout at all): the copy is the rollback, so it is restored and the host reinstalled (R2-3).
   const ok = install(); expect(ok.status).toBe(0);
   renameSync(app, aside); mkdirSync(app); writeFileSync(join(app, 'partial-marker'), 'unfinished');
   const again = install(); if (again.status) console.error(again.stdout, again.stderr);
@@ -353,5 +353,144 @@ test('R1-5 warns when a kept host checkout has a bun.lock that differs from its 
   const rewritten = install(); expect(rewritten.status).toBe(0);
   expect(rewritten.stdout).toContain('unchanged connectome-host');
   expect(rewritten.stdout + rewritten.stderr).toContain(`${join(out, 'app')}/bun.lock differs from connectome-host commit`);
-  expect(rewritten.stdout + rewritten.stderr).toContain(`delete ${join(out, 'app')} and re-run`);
+});
+
+test('R2-1 the rewritten-lockfile warning prints an in-place repair that keeps the rest of app/', () => {
+  expect(install().status).toBe(0);
+  const app = join(out, 'app');
+  mkdirSync(join(app, 'output')); writeFileSync(join(app, 'output/product.txt'), 'agent product');
+  writeFileSync(join(app, 'bun.lock'), readFileSync(join(app, 'bun.lock'), 'utf8') + '\n');
+  writeFileSync(join(app, 'bun.lockb'), 'stray lockfile the commit does not have');
+  const warned = install(); expect(warned.status).toBe(0);
+  const text = warned.stdout + warned.stderr;
+  const repair = `cd '${app}' && git checkout -- 'bun.lock' && rm 'bun.lockb' && bun install --frozen-lockfile`;
+  expect(text).toContain(`To install exactly the committed versions in place, run: ${repair} (with the bun cook uses).`);
+  expect(text).toContain(`Do not delete ${app} to reinstall: in the default layout it also holds the agent's input/ and output/, mcpl-servers*.json and logs/.`);
+  // The printed repair works, with the Bun cook uses, and leaves the agent's files alone.
+  execFileSync('/bin/sh', ['-c', repair], { env: { ...process.env, PATH: shim + ':' + process.env.PATH }, stdio: 'pipe' });
+  expect(readFileSync(join(app, 'output/product.txt'), 'utf8')).toBe('agent product');
+  const repaired = install(); if (repaired.status) console.error(repaired.stdout, repaired.stderr);
+  expect(repaired.status).toBe(0);
+  expect(repaired.stdout).toContain('unchanged connectome-host');
+  expect(repaired.stdout + repaired.stderr).not.toContain('differs from');
+  expect(readFileSync(join(app, 'output/product.txt'), 'utf8')).toBe('agent product');
+  expect(existsSync(join(app, 'node_modules/dep/package.json'))).toBe(true);
+});
+
+test('R2-2 the restore warning says the next install reinstalls the host from scratch, replacing app/', () => {
+  expect(install().status).toBe(0);
+  const app = join(out, 'app');
+  mkdirSync(join(app, 'output')); writeFileSync(join(app, 'output/product.txt'), 'agent product');
+  git('checkout', '-q', '-b', 'no-lockfile'); git('rm', '-q', 'bun.lock'); git('commit', '-qm', 'Drop lockfile'); git('checkout', '-q', 'main');
+  const refusedRun = install([], 'no-lockfile');
+  expect(refusedRun.status).toBe(3);
+  expect(refusedRun.stdout + refusedRun.stderr).toContain(`restored the previous connectome-host checkout at ${app}; connectome.lock stays marked incomplete, `
+    + `so the next cook install reinstalls the host from scratch, even at the same --ch-ref, and replaces ${app} with everything in it `
+    + "(in the default layout that includes the agent's input/ and output/, mcpl-servers*.json and logs/: copy what you need out first)");
+  expect(readFileSync(join(app, 'output/product.txt'), 'utf8')).toBe('agent product');
+  // As the warning says: going back to the ref that worked reinstalls, and app/output goes with the old checkout.
+  const back = install(); if (back.status) console.error(back.stdout, back.stderr);
+  expect(back.status).toBe(0);
+  expect(back.stdout).not.toContain('unchanged connectome-host');
+  expect(existsSync(join(app, 'output/product.txt'))).toBe(false);
+});
+
+test('R2-3 a copy left when cook is killed after publishing a complete lock is discarded, not restored', () => {
+  expect(install().status).toBe(0);
+  const app = join(out, 'app'), aside = join(out, '.app.cook-previous'), lockPath = join(out, 'connectome.lock');
+  git('checkout', '-q', '-b', 'next'); writeFileSync(join(repo, 'new-marker'), 'replacement'); git('add', '-A'); git('commit', '-qm', 'Next');
+  git('checkout', '-q', 'main');
+  // Killed between publishing the complete lock and discarding the copy it replaced.
+  const preload = faultPreload('killed-before-discard', `
+    const rename = fs.renameSync;
+    spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (String(from).endsWith('.app.cook-previous') && String(to).endsWith('.app.cook-discarded')) process.kill(process.pid, 'SIGKILL');
+      return rename(from, to);
+    });`);
+  const killed = installWith(preload, 'next');
+  expect(killed.signal).toBe('SIGKILL');
+  expect(existsSync(aside)).toBe(true);
+  expect(JSON.parse(readFileSync(lockPath, 'utf8')).incomplete).toBeUndefined();
+  expect(JSON.parse(readFileSync(lockPath, 'utf8')).connectomeHost.commit).toBe(git('rev-parse', 'next'));
+  const again = install([], 'next'); if (again.status) console.error(again.stdout, again.stderr);
+  expect(again.status).toBe(0);
+  expect(again.stdout).toContain('unchanged connectome-host');
+  expect(again.stdout + again.stderr).toContain('removed the previous connectome-host checkout an interrupted install had not discarded');
+  expect(existsSync(join(app, 'new-marker'))).toBe(true);
+  expect(existsSync(aside)).toBe(false);
+  expect(existsSync(join(out, '.app.cook-discarded'))).toBe(false);
+
+  // The same leftover next to an app/ that is not at the locked commit is still the rollback copy.
+  const killedBack = installWith(preload, 'main');
+  expect(killedBack.signal).toBe('SIGKILL');
+  expect(existsSync(aside)).toBe(true);
+  execFileSync('git', ['checkout', '-q', 'next'], { cwd: app, stdio: 'pipe' });
+  const restored = install(); if (restored.status) console.error(restored.stdout, restored.stderr);
+  expect(restored.status).toBe(0);
+  expect(restored.stdout + restored.stderr).toContain('restored the connectome-host checkout an interrupted install had set aside');
+  expect(restored.stdout).not.toContain('unchanged connectome-host');
+  expect(execFileSync('git', ['rev-parse', 'HEAD'], { cwd: app, encoding: 'utf8' }).trim()).toBe(git('rev-parse', 'main'));
+  expect(existsSync(aside)).toBe(false);
+});
+
+test('R2-3 when the restore cannot mark a lock this attempt published incomplete, it removes the lock', () => {
+  expect(install().status).toBe(0);
+  const app = join(out, 'app'), lockPath = join(out, 'connectome.lock');
+  writeFileSync(join(app, 'working-marker'), 'installed');
+  git('checkout', '-q', '-b', 'next'); writeFileSync(join(repo, 'new-marker'), 'replacement'); git('add', '-A'); git('commit', '-qm', 'Next');
+  git('checkout', '-q', 'main');
+  // Stands in for a --layout marker write failing after the complete lock is published:
+  // publishing succeeds but reports EIO, and the restore's incomplete-lock write then fails too.
+  const preload = faultPreload('double-write-fault', `
+    const rename = fs.renameSync; let setAside = false, lockWrites = 0;
+    spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (String(to).endsWith('.app.cook-previous')) setAside = true;
+      if (setAside && String(to).endsWith('connectome.lock') && ++lockWrites === 1) rename(from, to);
+      if (setAside && String(to).endsWith('connectome.lock')) throw Object.assign(new Error('injected EIO ' + lockWrites), { code: 'EIO' });
+      return rename(from, to);
+    });`);
+  const failed = installWith(preload, 'next');
+  expect(failed.status === 0).toBe(false);
+  expect(failed.stderr).toContain('injected EIO 1');
+  expect(failed.stderr).toContain('injected EIO 2');
+  expect(failed.stdout + failed.stderr).toContain('could not mark connectome.lock incomplete, so removed it');
+  expect(readFileSync(join(app, 'working-marker'), 'utf8')).toBe('installed');
+  expect(existsSync(lockPath)).toBe(false);
+  // No lock, so the next run reinstalls rather than keeping the old checkout under the new commit.
+  const again = install([], 'next'); if (again.status) console.error(again.stdout, again.stderr);
+  expect(again.status).toBe(0);
+  expect(again.stdout).not.toContain('unchanged connectome-host');
+  expect(existsSync(join(app, 'new-marker'))).toBe(true);
+});
+
+test('R2-6 an engines.bun that is present but empty or not a string is reported, not taken as any Bun', () => {
+  bunReporting('1.3.14');
+  for (const [range, said] of [['', 'empty'], ['  ', 'empty'], [1, 'not a string (number)'], [null, 'not a string (null)']] as const) {
+    writeFileSync(join(repo, 'package.json'), JSON.stringify({ name: 'synthetic-host', version: '1.0.0', engines: { bun: range }, dependencies: { dep: 'file:./vendor/dep' } }, null, 2));
+    git('commit', '-qam', `engines.bun ${JSON.stringify(range)}`);
+    rmSync(out, { recursive: true, force: true });
+    const r = install(); if (r.status) console.error(r.stdout, r.stderr);
+    expect(r.status).toBe(0);
+    expect(r.stdout + r.stderr).toContain(`connectome-host's engines.bun at ${git('rev-parse', 'HEAD').slice(0, 12)} is ${said}, so it cannot be compared; Bun was not checked`);
+  }
+});
+
+test('R2-7 a Bun that satisfies engines.bun is not blamed, and an interrupted install is reported as interrupted', () => {
+  writeFileSync(join(repo, 'package.json'), JSON.stringify({ name: 'synthetic-host', version: '1.0.0', engines: { bun: '>=1.4.3' }, dependencies: { dep: 'file:./vendor/dep' } }, null, 2));
+  git('commit', '-qam', 'Declare engines.bun');
+  writeFileSync(join(shim, 'bun'), `#!/bin/sh\nif [ "$1" = --version ]; then echo 1.4.4; exit 0; fi\necho 'error: ConnectionRefused' >&2; exit 1\n`);
+  const failed = install();
+  expect(failed.status).toBe(3);
+  expect(failed.stderr).toContain('E_HOST_INSTALL: bun install --frozen-lockfile failed');
+  expect(failed.stderr).toContain('with Bun 1.4.4');
+  expect(failed.stderr).not.toContain('Unknown lockfile version');
+  expect(failed.stderr).toContain('Otherwise fix the reported problem (network, registry) and re-run.');
+  // Ctrl-C reaches Bun and the shell running it through the process group; this shim signals both.
+  writeFileSync(join(shim, 'bun'), `#!/bin/sh\nif [ "$1" = --version ]; then echo 1.4.4; exit 0; fi\n`
+    + `[ "$(ps -o comm= -p $PPID)" = sh ] && kill -INT $PPID\nkill -INT $$\nsleep 5\n`);
+  const interrupted = install();
+  expect(interrupted.status).toBe(3);
+  expect(interrupted.stderr).toContain('E_HOST_INSTALL: bun install --frozen-lockfile was interrupted (SIGINT) with Bun 1.4.4; re-run cook install.');
+  expect(interrupted.stderr).not.toContain('Unknown lockfile version');
+  expect(interrupted.stderr).not.toContain('regenerate bun.lock');
 });

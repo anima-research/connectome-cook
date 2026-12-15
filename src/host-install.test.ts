@@ -297,6 +297,20 @@ for (const kind of ['clone', 'copy', 'sidecar-template'] as const) for (const pa
   expect(existsSync(installDir)).toBe(false);
 });
 
+// R2-5: the host checkout's rollback copies. A recipe target there would be put back over app/.
+for (const kind of ['clone', 'copy', 'sidecar-template'] as const) for (const path of ['/.app.cook-previous', '/.app.cook-discarded', '/.app.cook-previous/x']) test(`COOK-22 R2-5 ${kind} target ${path} is reserved before confirmation`, async () => {
+  const plan = minimalPlan(kind === 'sidecar-template' ? {} : { sources: [mcpSource({
+    inContainerPath: path,
+    ...(kind === 'copy' ? { install: { kind: 'sibling-copy', siblingDir: 'fixture' } } : {}),
+  })] });
+  if (kind === 'sidecar-template') plan.parentWalk.recipe.services = [{
+    name: 'fixture', image: 'fixture', templateFiles: [{ path: path.slice(1), template: 'hello-template' }],
+  }];
+  const installDir = join(dir, 'install');
+  await expect(runHostBackend(plan, { ...OPTIONS, installDir, yes: false })).rejects.toThrow(`E_HOST_RESERVED: clone, copy and template targets must not use ${path.split('/')[1]}`);
+  expect(existsSync(installDir)).toBe(false);
+});
+
 test('R4-5d mixed recipe preview names only recipes using default mounts', () => {
   const walks = [undefined, true, false, { mounts: [{ name: 'custom', path: './custom' }] }].map((workspace, index) => ({
     path: `/recipe-${index}.json`,

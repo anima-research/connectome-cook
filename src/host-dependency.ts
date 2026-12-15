@@ -68,11 +68,13 @@ function checkHash(bytes: Buffer, expected: string, path: string): string {
   if (observed !== expected) refuse('E_HOST_DEPENDENCY_HASH', `${path}: expected ${expected}, observed ${observed}`);
   return observed;
 }
-/** Older cooks may have dropped the lock field while retaining our checkout edits. */
-export function assertHostDependencyReinstall(installDir: string, records: LockedHostDependency[] | undefined, inputs: HostDependencyInput[], drop = false): boolean {
+/** Older cooks may have dropped the lock field while retaining our checkout edits.
+ *  `checkout` is the host checkout the lock describes: app/, or the copy an
+ *  interrupted reinstall set aside, which the next run puts back. */
+export function assertHostDependencyReinstall(installDir: string, records: LockedHostDependency[] | undefined, inputs: HostDependencyInput[], drop = false, checkout = join(installDir, 'app')): boolean {
   if (drop && inputs.length) refuse('E_HOST_DEPENDENCY_OPTION', '--drop-host-dependencies cannot be combined with --host-dependency');
   const names = new Set((records ?? []).map(record => record.name));
-  const manifest = join(installDir, 'app', 'package.json');
+  const manifest = join(checkout, 'package.json');
   let snapshotsMissing = false;
   if (lstatIfPresent(manifest)) {
     let pkg: Record<string, unknown>;

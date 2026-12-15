@@ -633,6 +633,26 @@ for (const command of ['build', 'run', 'check']) test(`R2-nit --host-dependency 
   const r = spawnSync(realBun, [resolve('bin/cook'), command, recipe, '--host-dependency', option()], { encoding: 'utf8' });
   expect(r.status).not.toBe(0); expect(r.stderr).toContain('--host-dependency is only supported by install');
 });
+test('COOK-22 R2-4 a retry after a kill mid-reinstall inspects the set-aside checkout, not a partial app/package.json', () => {
+  expect(install().status).toBe(0);
+  const app = join(out, 'app'), aside = join(out, '.app.cook-previous'), lockPath = join(out, 'connectome.lock');
+  writeFileSync(join(app, 'working-marker'), 'installed');
+  // What a SIGKILL while the replacement's package.json is written leaves behind.
+  fs.renameSync(app, aside); mkdirSync(app); writeFileSync(join(app, 'package.json'), '{"name": "synthetic-ho');
+  writeFileSync(lockPath, JSON.stringify({ ...JSON.parse(readFileSync(lockPath, 'utf8')), incomplete: true }));
+  // Without the pin, the refusal names the pin the set-aside checkout carries, and nothing is moved.
+  const plain = install([]);
+  expect(plain.status).not.toBe(0);
+  expect(plain.stderr).toContain('E_HOST_DEPENDENCY_REINSTALL: lock or checkout records host dependencies (fixture-local-input)');
+  expect(plain.stderr).not.toContain('cannot inspect retained checkout');
+  expect(readFileSync(join(aside, 'working-marker'), 'utf8')).toBe('installed');
+  // Repeating the same --host-dependency command recovers and reinstalls.
+  const retry = install(); if (retry.status) console.error(retry.stdout, retry.stderr);
+  expect(retry.status).toBe(0);
+  expect(existsSync(aside)).toBe(false);
+  expect(JSON.parse(readFileSync(join(app, 'node_modules/fixture-local-input/package.json'), 'utf8')).version).toBe('1.2.3');
+  expect(JSON.parse(readFileSync(lockPath, 'utf8')).incomplete).toBeUndefined();
+});
 test('R2-nit dropping absent pins keeps an unchanged host', () => {
   unpinnedHost('Flagless host');
   expect(install([]).status).toBe(0);

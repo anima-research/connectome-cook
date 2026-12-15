@@ -229,10 +229,23 @@ with no dependencies is not supported in host mode: Bun writes no lockfile for
 it and refuses a frozen install of a hand-written one. When the host declares
 `engines.bun`, the `bun` on `PATH` must satisfy it (upgrade Bun, or select one
 with `--bun-path` and `--node-path`). A ref change keeps the existing `app/` until the new
-checkout has installed, and puts it back if that fails. An install whose
-`app/bun.lock` differs from its commit (an earlier `bun install` rewrote it) is
-kept with a warning: delete `<installDir>/app` and re-run to install exactly
-the committed versions.
+checkout has installed, and puts it back if that fails. That rollback lasts
+until the next `cook install`: `connectome.lock` stays marked incomplete, so
+the next install reinstalls the host from scratch, even at the same `--ch-ref`,
+and replaces `app/` with everything in it. In the default layout `run.sh`
+starts the host in `app/`, so it also holds the agent's `input/` and
+`output/`, `mcpl-servers*.json` and `logs/`: copy what you need out first.
+
+An install whose `app/bun.lock` differs from its commit (an earlier
+`bun install` rewrote it) is kept with a warning. To install exactly the
+committed versions, repair it in place; do not delete `app/`, for the reason
+above:
+
+```bash
+cd <installDir>/app
+git checkout -- bun.lock
+bun install --frozen-lockfile   # with the Bun cook uses: on PATH, or the --bun-path one
+```
 
 ## What gets generated
 

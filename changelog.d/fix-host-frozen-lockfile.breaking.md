@@ -5,10 +5,19 @@
   install preview shows the command. A reinstall now keeps the existing
   `app/` (as `.app.cook-previous`) until the whole install has succeeded,
   and puts it back when the install is refused or the clone, the build or
-  writing the install's outputs fails (`connectome.lock` stays marked
-  incomplete, so the next run reinstalls). If cook is interrupted before
-  that, the next run puts the set-aside copy back before doing anything else
-  with `app/`. Restoring and discarding the copy are themselves best-effort:
+  writing the install's outputs fails. That rollback lasts until the next
+  run: `connectome.lock` stays marked incomplete (cook removes it when it
+  cannot rewrite it), so the next `cook install` reinstalls the host from
+  scratch, even at the same `--ch-ref`, and replaces `app/` with everything
+  in it. In the default layout that includes the agent's `input/` and
+  `output/`, `mcpl-servers*.json` and `logs/`: copy what you need out
+  first. If cook is interrupted before the install completes, the next run
+  treats the set-aside copy as the installed host (a `--host-dependency`
+  retry checks its pins) and puts it back before reinstalling; if it is
+  interrupted after the install completed, while discarding the copy, the
+  next run finishes the discard. Recipe clone, copy and template targets at
+  `.app.cook-previous` or `.app.cook-discarded` in the install directory are
+  refused. Restoring and discarding the copy are themselves best-effort:
   a crash or I/O error during either can still lose the old copy.
   - **Who needs to act:**
     - Anyone installing a connectome-host ref whose `bun.lock` was not
@@ -25,7 +34,8 @@
       `lockfileVersion` 2, which Bun 1.3.x cannot read). cook now refuses
       with `E_HOST_BUN_VERSION` before installing. Upgrade Bun, or select
       one with `--bun-path` and `--node-path`; do not regenerate `bun.lock`
-      with the older Bun.
+      with the older Bun. An `engines.bun` that is empty or not a string
+      cannot be compared: cook warns and does not check Bun.
     - Anyone installing a host checkout with neither `bun.lock` nor
       `bun.lockb`, with or without `--host-dependency`: it stops with
       `E_HOST_LOCKFILE_MISSING` before `package.json` is edited or Bun runs,
@@ -36,8 +46,19 @@
     `package.json`, or regenerate and commit `bun.lock` in your
     connectome-host repository. An existing install may already have the
     problem this fixes: when a kept checkout's `app/bun.lock` differs from
-    its commit, cook warns and keeps it. To reinstall exactly the committed
-    versions, delete `<installDir>/app` and re-run `cook install`.
+    its commit, cook warns and keeps it. To install exactly the committed
+    versions, repair it in place, with the Bun cook uses (on `PATH`, or the
+    `--bun-path` one):
+
+    ```bash
+    cd <installDir>/app
+    git checkout -- bun.lock
+    bun install --frozen-lockfile
+    ```
+
+    Do not delete `app/` and re-run instead: in the default layout it also
+    holds the agent's `input/` and `output/`, `mcpl-servers*.json` and
+    `logs/`.
   - **Unchanged:** existing installs and their `connectome.lock`; a
     reconcile that reuses the host checkout does not reinstall it.
     `--host-dependency` installs still run plain `bun install`, because
