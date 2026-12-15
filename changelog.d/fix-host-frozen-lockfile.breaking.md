@@ -56,6 +56,12 @@
     bun install --frozen-lockfile
     ```
 
+    With `--bun-path`/`--node-path`, run the last step as
+    `PATH="<installDir>/.cook-engines/bin${PATH:+:$PATH}" <bun-path> install --frozen-lockfile`
+    (split layout: `.cook-engines/` is under the runtime directory), so
+    lifecycle scripts that run `node` get the selected Node, as in cook's
+    own install; the warning prints this command.
+
     Do not delete `app/` and re-run instead: in the default layout it also
     holds the agent's `input/` and `output/`, `mcpl-servers*.json` and
     `logs/`.

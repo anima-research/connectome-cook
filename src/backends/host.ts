@@ -1006,7 +1006,7 @@ const DEFAULT_LAYOUT_APP_STATE = "the agent's input/ and output/, mcpl-servers*.
 /** A kept host checkout may predate frozen installs, when `bun install` could
  *  rewrite bun.lock. Warn (never fail) when its lockfile differs from its commit,
  *  with a repair that leaves the rest of app/ in place. */
-async function warnRewrittenHostLockfile(action: CloneAction, commit: string, commands: PinnedCommands | undefined, bun: string | undefined): Promise<void> {
+async function warnRewrittenHostLockfile(action: CloneAction, commit: string, commands: PinnedCommands | undefined, bun: string | undefined, engineBin: string | undefined): Promise<void> {
   // Read-only: no optional index refresh, no diff drivers.
   const args = ['--no-optional-locks', 'status', '--porcelain', '--untracked-files=all', '--', ...HOST_LOCKFILES];
   let status: string;
@@ -1022,7 +1022,8 @@ async function warnRewrittenHostLockfile(action: CloneAction, commit: string, co
   const repair = [`cd ${shellQuote(action.target)}`,
     ...(restore.length ? [`git checkout -- ${restore.map(shellQuote).join(' ')}`] : []),
     ...(extra.length ? [`rm ${extra.map(shellQuote).join(' ')}`] : []),
-    `${bun ? shellQuote(bun) : 'bun'} install --frozen-lockfile`];
+    // Selected engines: bind bun and node (lifecycle scripts) the way cook's own install does.
+    `${engineBin ? `PATH=${shellQuote(engineBin)}"\${PATH:+:\$PATH}" ` : ''}${bun ? shellQuote(bun) : 'bun'} install --frozen-lockfile`];
   log.warn(`${action.target}/${changed[0]?.path ?? 'bun.lock'} differs from connectome-host commit ${commit.slice(0, 12)}: an earlier install rewrote it, `
     + 'so this checkout may use other dependency versions than the committed lockfile. To install exactly the committed versions in place, '
     + `run: ${repair.join(' && ')}${bun ? '' : ' (with the bun cook uses)'}. `
@@ -1343,7 +1344,7 @@ async function materializeHost(
         log.error(`${action.key}: cannot read full checkout commit — refusing reconcile`);
         return { exitCode: 3, outDir: installDir };
       }
-      if (action.role === 'connectome-host') await warnRewrittenHostLockfile(action, commit, commands, engines?.bun.path);
+      if (action.role === 'connectome-host') await warnRewrittenHostLockfile(action, commit, commands, engines?.bun.path, engines ? join(engineRoot, 'bin') : undefined);
     } else {
       const isHost = action.role === 'connectome-host';
       // Keep the working host until the whole install has succeeded.

@@ -247,6 +247,16 @@ git checkout -- bun.lock
 bun install --frozen-lockfile   # with the Bun cook uses: on PATH, or the --bun-path one
 ```
 
+With `--bun-path`/`--node-path`, put cook's engine directory first on `PATH`
+so lifecycle scripts that run `node` get the selected Node, as in cook's own
+install (the warning prints this command):
+
+```bash
+PATH="<installDir>/.cook-engines/bin${PATH:+:$PATH}" <bun-path> install --frozen-lockfile
+```
+
+In a split layout, `.cook-engines/` is under the runtime directory.
+
 ## What gets generated
 
 ```

@@ -377,6 +377,41 @@ test('R2-1 the rewritten-lockfile warning prints an in-place repair that keeps t
   expect(existsSync(join(app, 'node_modules/dep/package.json'))).toBe(true);
 });
 
+test('R2-1 with selected engines the printed repair binds bun and node like cook, not the inherited PATH', () => {
+  // A lifecycle script runs node: cook resolves it through .cook-engines/bin, so the repair must too.
+  writeFileSync(join(repo, 'package.json'), JSON.stringify({ name: 'synthetic-host', version: '1.0.0', engines: { bun: '>=1.4.3', node: '>=22.12.0' },
+    dependencies: { dep: 'file:./vendor/dep' }, scripts: { postinstall: 'node lifecycle > node-used' } }, null, 2));
+  writeFileSync(join(repo, '.gitignore'), 'node_modules/\nnode-used\n');
+  execFileSync(realBun, ['install', '--offline', '--ignore-scripts'], { cwd: repo, stdio: 'pipe', env: { ...process.env, BUN_INSTALL_CACHE_DIR: join(dir, 'cache') } });
+  git('add', '-A'); git('commit', '-m', 'Host whose postinstall runs node');
+  const selectedNode = join(dir, 'selected-node'), unvalidated = join(dir, 'unvalidated');
+  writeFileSync(selectedNode, '#!/bin/sh\nif [ "$1" = --version ]; then echo v22.12.0; else echo SELECTED_NODE; fi\n'); chmodSync(selectedNode, 0o755);
+  mkdirSync(unvalidated);
+  writeFileSync(join(unvalidated, 'node'), '#!/bin/sh\necho UNVALIDATED_NODE >&2\nexit 42\n'); chmodSync(join(unvalidated, 'node'), 0o755);
+  // The operator's inherited PATH finds a conflicting node first.
+  const env = { ...process.env, BUN_INSTALL_CACHE_DIR: join(dir, 'cache'), PATH: unvalidated + ':' + shim + ':' + process.env.PATH };
+  const selected = (): ReturnType<typeof spawnSync> => spawnSync(realBun, [resolve('bin/cook'), 'install', recipe, '--out', out, '--ch-repo', repo, '--ch-ref', 'main',
+    '--no-prompts', '--yes', '--bun-path', realBun, '--node-path', selectedNode], { encoding: 'utf8', env });
+  const first = selected(); if (first.status) console.error(first.stdout, first.stderr);
+  expect(first.status).toBe(0);
+  const app = join(out, 'app');
+  expect(readFileSync(join(app, 'node-used'), 'utf8').trim()).toBe('SELECTED_NODE');
+  rmSync(join(app, 'node-used'));
+  writeFileSync(join(app, 'bun.lock'), readFileSync(join(app, 'bun.lock'), 'utf8') + '\n');
+  const warned = selected(); expect(warned.status).toBe(0);
+  const text = String(warned.stdout) + String(warned.stderr);
+  // Run the repair exactly as printed, under the operator's PATH.
+  const printed = /in place, run: (.*?)\. Do not delete /.exec(text)?.[1] ?? '';
+  const repaired = spawnSync('/bin/sh', ['-c', printed], { encoding: 'utf8', env });
+  if (repaired.status) console.error(printed, repaired.stdout, repaired.stderr);
+  expect(repaired.stderr).not.toContain('UNVALIDATED_NODE');
+  expect(repaired.status).toBe(0);
+  expect(readFileSync(join(app, 'node-used'), 'utf8').trim()).toBe('SELECTED_NODE');
+  expect(printed).toBe(`cd '${app}' && git checkout -- 'bun.lock' && PATH='${join(out, '.cook-engines/bin')}'"\${PATH:+:\$PATH}" '${realBun}' install --frozen-lockfile`);
+  const after = selected(); expect(after.status).toBe(0);
+  expect(String(after.stdout) + String(after.stderr)).not.toContain('differs from');
+});
+
 test('R2-2 the restore warning says the next install reinstalls the host from scratch, replacing app/', () => {
   expect(install().status).toBe(0);
   const app = join(out, 'app');
