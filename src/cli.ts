@@ -1,6 +1,6 @@
 import mri from 'mri';
 import { spawn } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -11,7 +11,7 @@ import type { SubcommandHandler } from './types.js';
 import { loadRecipeRaw, type Recipe } from './vendor/recipe.js';
 import { LOCKFILE_NAME, readLockfile } from './lockfile.js';
 import { walkRecipe } from './walker.js';
-import { detectSources } from './source-detector.js';
+import { detectExternalServers, detectSources, EXTERNAL_LAUNCH_CHECK } from './source-detector.js';
 import { detectExtensions } from './extension-detector.js';
 import { collectEnvVars } from './env-collector.js';
 import { resolvePlan } from './plan.js';
@@ -115,6 +115,7 @@ async function runBuildPipeline(argv: string[]): Promise<BuildResult> {
   }
 
   const planResult = await resolvePlan(recipePath, {
+    backend: 'docker',
     strict: !!flags.strict,
     noPrompts: flags.prompts === false,
     envFile: flags['env-file'],
@@ -128,7 +129,7 @@ async function runBuildPipeline(argv: string[]): Promise<BuildResult> {
   let pinnedChRef: string | undefined;
   if (flags['pin-refs']) {
     log.step('pinning refs (git ls-remote)');
-    pinSources(planResult.plan.sources);
+    pinSources(planResult.plan.sources, planResult.plan.values);
     const chLocation = `connectome-host (${DEFAULT_CH_REPO_URL})`;
     const chSha = resolveRemoteRef(DEFAULT_CH_REPO_URL, DEFAULT_CH_REF, false, chLocation);
     if (chSha) {
@@ -162,6 +163,8 @@ under the install dir, resolves host requirements (probe + confirm), writes
 the lowered configurations, a sourceable .env, a run.sh launcher, and
 ${log.dim('connectome.lock')}.  Re-running reconciles: components unchanged in the
 lock are kept, everything else is re-cloned.
+COOK_PASS_ENV selects extra parent environment names (comma/space-separated)
+for build tools without persisting their values.
 
 ${log.bold('SAFETY:')} unlike \`cook build\`, install commands run ON THIS MACHINE.
 The full action plan is printed and confirmed first.  Non-interactive runs
@@ -254,7 +257,7 @@ async function handleInstall(argv: string[]): Promise<number> {
     log.step(flags['bun-path'] !== undefined || flags['node-path'] !== undefined
       ? 'pinning component refs (git ls-remote); host bound by engine preflight'
       : 'pinning refs (git ls-remote)');
-    pinSources(planResult.plan.sources);
+    pinSources(planResult.plan.sources, planResult.plan.values);
     // Engine preflight fetches and binds the host itself; avoid ls-remote too.
     if (flags['bun-path'] === undefined && flags['node-path'] === undefined) {
       const chLocation = `connectome-host (${chRepoUrl})`;
@@ -369,6 +372,16 @@ function launchFromLock(dir: string, passthroughArgs: string[]): Promise<number>
   });
 }
 
+function hasLockEntry(dir: string): boolean {
+  try {
+    return lstatSync(join(dir, LOCKFILE_NAME), { throwIfNoEntry: false }) !== undefined;
+  } catch (err) {
+    // A recipe file isn't a directory. Other lookup errors should be
+    // reported by launchFromLock, not treated as permission to build.
+    return (err as NodeJS.ErrnoException).code !== 'ENOTDIR';
+  }
+}
+
 /** Candidate materialization dirs for a recipe, in preference order. */
 async function findMaterialization(
   target: string,
@@ -385,7 +398,7 @@ async function findMaterialization(
     // Unloadable recipe — the build path will surface the real error.
   }
   for (const dir of candidates) {
-    if (existsSync(join(dir, LOCKFILE_NAME))) return dir;
+    if (hasLockEntry(dir)) return dir;
   }
   return null;
 }
@@ -425,7 +438,7 @@ async function handleRun(argv: string[]): Promise<number> {
     || runFlags.prompts === false;
 
   // 1. Materialized dir named directly.
-  if (target && existsSync(join(target, LOCKFILE_NAME))) {
+  if (target && hasLockEntry(target)) {
     return launchFromLock(resolve(target), passthroughArgs);
   }
 
@@ -516,6 +529,12 @@ async function handleCheck(argv: string[]): Promise<number> {
       process.stdout.write(`    ${log.bold(src.url + refLabel)}  ${log.dim(`(${src.install.kind} → ${src.inContainerPath})`)}  used by: ${refList}\n`);
     }
   }
+
+  const external = detectExternalServers(walks);
+  for (const server of external) {
+    process.stdout.write(`    ${log.bold(server.name)}  ${log.dim(`(external: ${server.command}, not a cook build source)`)}  in: ${server.recipePath.split('/').pop()}\n`);
+  }
+  if (external.length > 0) log.info(EXTERNAL_LAUNCH_CHECK);
 
   let detectedExts;
   try {

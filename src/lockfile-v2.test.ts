@@ -1,4 +1,5 @@
-import { afterEach, expect, test } from 'bun:test';
+import { afterEach, expect, spyOn, test } from 'bun:test';
+import * as fs from 'node:fs';
 import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -40,16 +41,17 @@ function fixture(recipeName = 'recipe.json') {
   const gitLog = join(dir, 'git-log');
   const npmLog = join(dir, 'npm-log');
   const dockerLog = join(dir, 'docker-log');
+  // Git's filtered environment cannot carry test-only switches.
+  const missingHead = join(dir, 'missing-head');
   writeFileSync(join(bin, 'git'), `#!${process.execPath}
-import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 const args = process.argv.slice(2);
 appendFileSync(${JSON.stringify(gitLog)}, JSON.stringify(args) + '\\n');
-if (args[0] === 'ls-remote') console.log(process.env.TEST_SHA + '\\t' + args[2]);
-if (args[0] === 'rev-parse' && args[1] === '--local-env-vars') { console.log('GIT_DIR\\nGIT_WORK_TREE\\nGIT_INDEX_FILE'); process.exit(0); }
+if (args[0] === 'ls-remote') console.log('${SHA}\\t' + args[2]);
 if (args[0] === 'rev-parse') {
   if (process.env.GIT_DIR || process.env.GIT_WORK_TREE || process.env.GIT_INDEX_FILE) process.exit(99);
-  if (process.env.TEST_MISSING_HEAD) process.exit(1);
-  console.log(process.env.TEST_SHA);
+  if (existsSync(${JSON.stringify(missingHead)})) process.exit(1);
+  console.log('${SHA}');
 }
 if (args[0] === 'clone') { mkdirSync(args[2], { recursive: true }); writeFileSync(args[2] + '/bun.lock', '{}'); }
 `, { mode: 0o755 });
@@ -74,7 +76,6 @@ if (args[0] === 'clone') { mkdirSync(args[2], { recursive: true }); writeFileSyn
   const canary = 'synthetic-private-answer';
   const env = {
     PATH: `${bin}:${process.env.PATH}`, HOME: dir, NO_UPDATE_NOTIFIER: '1',
-    TEST_SHA: SHA,
     ANTHROPIC_API_KEY: canary, ODD_ANSWER: canary, CRED_TOKEN: canary, SIDECAR_SECRET: canary,
   };
   const cli = (args: string[], extra: Record<string, string> = {}, preload?: string) => spawnSync(process.execPath, [
@@ -85,7 +86,7 @@ if (args[0] === 'clone') { mkdirSync(args[2], { recursive: true }); writeFileSyn
     '--out', out, '--no-prompts', '--yes', ...(pin ? ['--pin-refs'] : []),
   ], { env: { ...env, ...extra }, encoding: 'utf8' });
   const lock = () => readLockfile(out) as LockfileV2;
-  return { dir, recipe, out, run, lock, canary, gitLog, npmLog, dockerLog, cli };
+  return { dir, recipe, out, run, lock, canary, gitLog, npmLog, dockerLog, cli, missingHead };
 }
 
 for (const backend of ['docker', 'host'] as const) {
@@ -653,7 +654,8 @@ test('host missing HEAD refuses both initial install and reconcile with exit 3',
     const f = fixture();
     if (reconcile) expect(f.run('host').status).toBe(0);
     const before = existsSync(join(f.out, 'connectome.lock')) ? readFileSync(join(f.out, 'connectome.lock'), 'utf8') : null;
-    expect(f.run('host', { TEST_MISSING_HEAD: '1' }, false).status).toBe(3);
+    writeFileSync(f.missingHead, '');
+    expect(f.run('host', {}, false).status).toBe(3);
     expect(existsSync(join(f.out, 'connectome.lock')) ? readFileSync(join(f.out, 'connectome.lock'), 'utf8') : null).toBe(before);
   }
 });
@@ -669,6 +671,30 @@ test('host unreadable/unknown lock refuses reconcile with exit 2 and preserves t
     expect(readFileSync(join(f.out, 'connectome.lock'), 'utf8')).toBe(raw);
     expect(existsSync(join(f.out, 'app'))).toBe(false);
   }
+});
+
+test('a dangling lock refuses install and both run lookup paths without changing the output', () => {
+  const f = fixture();
+  const lockPath = join(f.out, 'connectome.lock');
+  const missing = join(f.out, 'missing-lock');
+  const marker = join(f.out, 'app', 'workspace');
+  mkdirSync(join(f.out, 'app'), { recursive: true });
+  writeFileSync(marker, 'agent state');
+  symlinkSync(missing, lockPath);
+
+  const install = f.run('host', {}, false);
+  expect(install.status).toBe(2);
+  expect(install.stderr).toContain('refusing reconcile');
+  for (const args of [[f.out], [f.recipe, '--out', f.out]]) {
+    const result = f.cli(['run', ...args]);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('unreadable connectome.lock');
+  }
+  expect(readFileSync(marker, 'utf8')).toBe('agent state');
+  expect(fs.readlinkSync(lockPath)).toBe(missing);
+  expect(readdirSync(f.out).sort()).toEqual(['app', 'connectome.lock']);
+  expect(existsSync(f.gitLog)).toBe(false);
+  expect(existsSync(f.dockerLog)).toBe(false);
 });
 
 test('host inventory is not reconcile machinery; edited public outputs are overwritten', () => {
@@ -771,10 +797,62 @@ test('atomic publication preserves an existing lock mode', () => {
   const f = fixture();
   const path = join(f.out, 'connectome.lock');
   expect(f.run('docker').status).toBe(0);
-  for (const mode of [0o644, 0o600]) {
+  for (const mode of [0o644, 0o600, 0o1600]) {
     chmodSync(path, mode);
     writeLockfile(f.out, f.lock());
-    expect(statSync(path).mode & 0o777).toBe(mode);
+    expect(statSync(path).mode & 0o7777).toBe(mode);
+  }
+});
+
+test('atomic writer syncs the complete file before publication and the directory after', () => {
+  const f = fixture();
+  expect(f.run('docker').status).toBe(0);
+  const path = join(f.out, 'connectome.lock');
+  const lock = { ...f.lock(), incomplete: true as const };
+  const original = fs.fsyncSync;
+  const events: string[] = [];
+  const sync = spyOn(fs, 'fsyncSync').mockImplementation(fd => {
+    if (fs.fstatSync(fd).isDirectory()) {
+      expect(readLockfile(f.out)?.incomplete).toBe(true);
+      events.push('directory');
+    } else {
+      expect(readLockfile(f.out)?.incomplete).toBeUndefined();
+      const temp = readdirSync(f.out).find(name => name.endsWith('.tmp'))!;
+      expect(JSON.parse(readFileSync(join(f.out, temp), 'utf8'))).toEqual(lock);
+      events.push('file');
+    }
+    original(fd);
+  });
+  try {
+    writeLockfile(f.out, lock);
+    expect(events).toEqual(['file', 'directory']);
+    const before = readFileSync(path, 'utf8');
+    sync.mockImplementation(() => { throw new Error('injected file sync failure'); });
+    expect(() => writeLockfile(f.out, { ...lock, createdAt: 'replacement' })).toThrow('injected file sync failure');
+    expect(readFileSync(path, 'utf8')).toBe(before);
+    expect(readdirSync(f.out).filter(name => name.endsWith('.tmp'))).toEqual([]);
+  } finally {
+    sync.mockRestore();
+  }
+});
+
+test.each(['EINVAL', 'EISDIR', 'EPERM'])('unsupported directory sync (%s) leaves the published lock without warning', code => {
+  const f = fixture();
+  expect(f.run('docker').status).toBe(0);
+  const lock = { ...f.lock(), incomplete: true as const };
+  const original = fs.fsyncSync;
+  const sync = spyOn(fs, 'fsyncSync').mockImplementation(fd => {
+    if (fs.fstatSync(fd).isDirectory()) throw Object.assign(new Error('unsupported directory sync'), { code });
+    original(fd);
+  });
+  const warn = spyOn(process.stderr, 'write').mockReturnValue(true);
+  try {
+    writeLockfile(f.out, lock);
+    expect(readLockfile(f.out)).toEqual(lock);
+    expect(warn).not.toHaveBeenCalled();
+  } finally {
+    sync.mockRestore();
+    warn.mockRestore();
   }
 });
 

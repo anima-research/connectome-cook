@@ -1,13 +1,15 @@
 /** Versioned deployment record. Never serialize resolved operator values here. */
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, statSync, lstatSync, fchmodSync, readFileSync, writeFileSync, renameSync, unlinkSync, openSync, closeSync } from 'node:fs';
+import { statSync, lstatSync, fchmodSync, fsyncSync, readFileSync, writeFileSync, renameSync, unlinkSync, openSync, closeSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join, relative, resolve } from 'node:path';
 import type { InstallPlan } from './plan.js';
-import type { McpSource } from './types.js';
+import type { ExternalServer, McpSource } from './types.js';
+import { recipeFilename } from './configuration.js';
 import { deriveRequiredVars } from './prompts.js';
 import { looksLikeSha } from './pin-refs.js';
 import { assertCredentialFreeSourceUrl, sourceLocation } from './source-url.js';
+import { log } from './log.js';
 import { writePrivateLayoutFile } from './layout-directory.js';
 import pkg from '../package.json' with { type: 'json' };
 
@@ -52,6 +54,12 @@ export interface LockedRequirement {
   envName: string;
   origin: string;
 }
+interface LockedExternalServer {
+  name: string;
+  command: string;
+  /** Declaring recipe's filename under recipes/. */
+  recipe: string;
+}
 
 interface LockCommon {
   /** Split host reconcile guard, including locks from the v1 writer. */
@@ -78,6 +86,8 @@ export interface LockfileV2 extends LockCommon {
   recipe: { path: string; sha256: string };
   connectomeHost: { url: string; ref: string; commit?: string; path?: string };
   components: LockedComponent[];
+  /** Host-installed servers, not resolved components. No args, env or pin. */
+  external?: LockedExternalServer[];
   requirements: LockedRequirement[];
   build: { dir: string };
   referencedVariables: string[];
@@ -232,6 +242,13 @@ export function outputRecords(
   return records;
 }
 
+/** Keep one entry per declaration; sort by name, command, then recipe. */
+export function lockedExternalServers(servers: readonly ExternalServer[]): LockedExternalServer[] {
+  const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
+  return servers.map(({ name, command, recipePath }) => ({ name, command, recipe: recipeFilename(recipePath) }))
+    .sort((a, b) => compare(a.name, b.name) || compare(a.command, b.command) || compare(a.recipe, b.recipe));
+}
+
 export function writeLockfile(dir: string, lock: Lockfile, { privateLayout = false } = {}): void {
   if (lock.version === 2 && !lock.incomplete) {
     if (lock.backend === 'host' || lock.connectomeHost.commit !== undefined) {
@@ -256,8 +273,9 @@ export function writeLockfile(dir: string, lock: Lockfile, { privateLayout = fal
     writeFileSync(fd, content);
     // Keep the temp file private while writing; publish with normal lock permissions.
     const previous = lstatSync(path, { throwIfNoEntry: false });
-    const mode = previous?.isFile() ? previous.mode & 0o777 : 0o666 & ~process.umask();
+    const mode = previous?.isFile() ? previous.mode & 0o7777 : 0o666 & ~process.umask();
     fchmodSync(fd, mode);
+    fsyncSync(fd);
     closeSync(fd);
     renameSync(temp, path);
   } catch (err) {
@@ -265,12 +283,33 @@ export function writeLockfile(dir: string, lock: Lockfile, { privateLayout = fal
     try { unlinkSync(temp); } catch { /* Preserve the original failure. */ }
     throw err;
   }
+
+  // The lock is already published. A directory sync failure must not roll back the install.
+  try {
+    const directoryFd = openSync(dir, 'r');
+    try {
+      fsyncSync(directoryFd);
+    } finally {
+      closeSync(directoryFd);
+    }
+  } catch (err) {
+    if (!['EINVAL', 'EISDIR', 'EPERM'].includes((err as NodeJS.ErrnoException).code ?? '')) {
+      log.warn(`${path}: lock published, but crash durability is uncertain: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
 }
 
 export function readLockfile(dir: string): Lockfile | null {
   const path = join(dir, LOCKFILE_NAME);
-  if (!existsSync(path)) return null;
-  const raw = JSON.parse(readFileSync(path, 'utf-8')) as { version: unknown };
+  let content: string;
+  try {
+    content = readFileSync(path, 'utf-8');
+  } catch (err) {
+    // A dangling symlink is an unreadable lock, not a missing lock.
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT' && !lstatSync(path, { throwIfNoEntry: false })) return null;
+    throw err;
+  }
+  const raw = JSON.parse(content) as { version: unknown };
   if (raw.version !== 1 && raw.version !== 2) {
     throw new Error(`${path}: unsupported lockfile version ${String(raw.version)}`);
   }

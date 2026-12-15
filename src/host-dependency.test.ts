@@ -46,8 +46,8 @@ function unpinnedHost(message: string) {
   git(['add', '-A']); git(['commit', '-m', message]);
 }
 function option(name = 'fixture-local-input', path = archive, hash = digest) { return `${name}=${path}#sha256=${hash}`; }
-function install(extra: string[] = ['--host-dependency', option()], env: NodeJS.ProcessEnv = {}) {
-  const result = spawnSync(realBun, [resolve('bin/cook'), 'install', recipe, '--out', out, '--ch-repo', repo, ...(extra.includes('--ch-ref') ? [] : ['--ch-ref', 'main']), '--no-prompts', '--yes', ...extra], {
+function install(extra: string[] = ['--host-dependency', option()], env: NodeJS.ProcessEnv = {}, bunArgs: string[] = []) {
+  const result = spawnSync(realBun, [...bunArgs, resolve('bin/cook'), 'install', recipe, '--out', out, '--ch-repo', repo, ...(extra.includes('--ch-ref') ? [] : ['--ch-ref', 'main']), '--no-prompts', '--yes', ...extra], {
     encoding: 'utf8', env: { ...process.env, TMPDIR: join(dir, 'staging'), PATH: shim + ':' + process.env.PATH, ...env },
   });
   if (result.status === 0 && existsSync(join(out, 'connectome.lock'))) {
@@ -246,6 +246,40 @@ test('R1-1 a failure after the new checkout installs puts the previous host back
   expect(JSON.parse(readFileSync(join(out, 'connectome.lock'), 'utf8')).incomplete).toBe(true);
   expect(existsSync(old)).toBe(true); expect(existsSync(failed)).toBe(false);
   expect(readdirSync(join(dir, 'staging'))).toEqual([]);
+});
+test('R1-1: an EIO syncing the lock directory after rename keeps the completed install', () => {
+  const preload = join(dir, 'fail-directory-sync.ts');
+  writeFileSync(preload, `
+import { spyOn } from 'bun:test';
+import * as fs from 'node:fs';
+const original = fs.fsyncSync;
+const installDir = ${JSON.stringify(out)};
+spyOn(fs, 'fsyncSync').mockImplementation(fd => {
+  const synced = fs.fstatSync(fd);
+  if (synced.isDirectory() && fs.existsSync(installDir + '/connectome.lock')) {
+    const target = fs.statSync(installDir);
+    if (synced.dev === target.dev && synced.ino === target.ino) {
+      throw Object.assign(new Error('fixture directory fsync EIO'), { code: 'EIO' });
+    }
+  }
+  original(fd);
+});
+`);
+  const result = install(undefined, {}, ['--preload', preload]);
+  expect(result.error).toBeUndefined();
+  expect(existsSync(join(out, 'connectome.lock')), result.stderr).toBe(true);
+  const lock = JSON.parse(readFileSync(join(out, 'connectome.lock'), 'utf8'));
+  expect(lock.incomplete).toBeUndefined();
+  const snapshot = lock.hostDependencies[0].snapshot;
+  expect(snapshot).toBe(join(out, 'host-inputs', digest + '.tgz'));
+  expect({
+    status: result.status,
+    app: existsSync(join(out, 'app', 'node_modules', 'fixture-local-input')),
+    snapshot: existsSync(snapshot),
+  }).toEqual({ status: 0, app: true, snapshot: true });
+  expect(result.stderr).toContain('durability');
+  expect(result.stderr).toContain('fixture directory fsync EIO');
+  expect(result.stderr).not.toContain('write failed');
 });
 test('declined confirm gate removes staging and creates no output', () => {
   const result = spawnSync(realBun, [resolve('bin/cook'), 'install', recipe, '--out', out, '--ch-repo', repo, '--no-prompts', '--host-dependency', option()], { encoding: 'utf8', env: { ...process.env, TMPDIR: join(dir, 'staging') } });
@@ -905,6 +939,37 @@ test('a failed rebuild of a pinned host marks the lock incomplete', () => {
   const run = spawnSync(realBun, [resolve('bin/cook'), 'run', out], { encoding: 'utf8' });
   expect(run.status).not.toBe(0);
   expect(run.stdout + run.stderr).toContain('last install failed');
+});
+
+test('R2-3: dependency preflight Git ignores selections that pinned builds receive', () => {
+  const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+  const record = join(dir, 'git-environments');
+  writeFileSync(join(shim, 'git'), `#!${process.execPath}
+import { appendFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+appendFileSync(${JSON.stringify(record)}, JSON.stringify({ args: process.argv.slice(2), env: process.env }) + '\\n');
+const child = spawnSync(${JSON.stringify(realGit)}, process.argv.slice(2), { env: process.env, stdio: 'inherit' });
+process.exit(child.status ?? 1);
+`, { mode: 0o755 });
+  writeFileSync(join(shim, 'bun'), `#!/bin/sh\n/usr/bin/env > build-env\nexec env BUN_INSTALL_CACHE_DIR='${join(dir, 'cache')}' '${realBun}' "$@" --offline\n`, { mode: 0o755 });
+  const result = install(undefined, { COOK_TEST_UNSELECTED: 'synthetic-runtime-secret',
+    COOK_TEST_SELECTED: 'operator-tool-setting', COOK_PASS_ENV: 'COOK_TEST_SELECTED GIT_DIR',
+    GIT_DIR: '/unrelated/repository', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'cook.marker', GIT_CONFIG_VALUE_0: 'forwarded' });
+  expect(result.status).toBe(0);
+  const calls = readFileSync(record, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  for (const call of calls) {
+    expect(call.env.COOK_TEST_UNSELECTED).toBeUndefined();
+    expect(call.env.COOK_TEST_SELECTED).toBeUndefined();
+    expect(call.env.GIT_DIR).toBeUndefined();
+    expect(call.env.GIT_CONFIG_COUNT).toBe('1');
+    expect(call.env.GIT_CONFIG_VALUE_0).toBe('forwarded');
+  }
+  expect(calls.some(call => call.args.includes('fetch'))).toBe(true);
+  expect(calls.some(call => call.args.includes('checkout'))).toBe(true);
+  const build = readFileSync(join(out, 'app/build-env'), 'utf8');
+  expect(build).not.toContain('COOK_TEST_UNSELECTED');
+  expect(build).toContain('COOK_TEST_SELECTED=operator-tool-setting');
+  expect(build).not.toContain('GIT_CONFIG_COUNT');
 });
 
 function splitDependencyOptions() {

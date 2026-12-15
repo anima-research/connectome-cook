@@ -152,7 +152,7 @@ test('drift diagnostic compares every declared section and returns nothing for a
 test('--host-dependency edits package.json on purpose, so only that install re-resolves', () => {
   expect(hostInstallArgs(false)).toEqual(['install', '--frozen-lockfile']);
   expect(hostInstallArgs(true)).toEqual(['install']);
-  const plan = { sources: [], localExtensions: [], recipePath: recipe } as unknown as InstallPlan;
+  const plan = { sources: [], localExtensions: [], walks: [], recipePath: recipe } as unknown as InstallPlan;
   const base = { installDir: out, noPrompts: true, yes: true, chRepoUrl: repo, chRef: 'main', allowIncompleteTemplates: false };
   expect(planHostActions(plan, base).clones[0]!.buildCommand).toBe('bun install --frozen-lockfile');
   const pinned = planHostActions(plan, { ...base, hostDependencies: [`x=/tmp/x.tgz#sha256=${'0'.repeat(64)}`] });
@@ -519,7 +519,8 @@ test('R2-7 a Bun that satisfies engines.bun is not blamed, and an interrupted in
   expect(failed.stderr).toContain('E_HOST_INSTALL: bun install --frozen-lockfile failed');
   expect(failed.stderr).toContain('with Bun 1.4.4');
   expect(failed.stderr).not.toContain('Unknown lockfile version');
-  expect(failed.stderr).toContain('Otherwise fix the reported problem (network, registry) and re-run.');
+  // The frozen install runs in the allowlisted build environment, like every build.
+  expect(failed.stderr).toContain('Otherwise fix the reported problem (network, registry) and re-run; if an operator environment setting is needed, select its name with COOK_PASS_ENV.');
   // Ctrl-C reaches Bun and the shell running it through the process group; this shim signals both.
   writeFileSync(join(shim, 'bun'), `#!/bin/sh\nif [ "$1" = --version ]; then echo 1.4.4; exit 0; fi\n`
     + `[ "$(ps -o comm= -p $PPID)" = sh ] && kill -INT $PPID\nkill -INT $$\nsleep 5\n`);
