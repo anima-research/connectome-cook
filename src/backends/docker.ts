@@ -24,6 +24,7 @@ import { generateEntrypoint } from '../generators/entrypoint.js';
 import { confirmWrite } from '../prompts.js';
 import { hostFilename, serializeCredentialFile } from '../credentials.js';
 import { lowerToConfiguration, recipeFilename } from '../configuration.js';
+import { dockerExternalServerProblem } from '../source-detector.js';
 import { DEFAULT_CH_REF, DEFAULT_CH_REPO_URL } from '../generators/dockerfile.js';
 import {
   sha256, deploymentRecord, fullCommit, outputRecords, resolveNpmComponents,
@@ -98,6 +99,13 @@ export async function runDockerBackend(
     credentialValues,
   } = plan;
   const outDir = options.outDir;
+
+  const externalProblem = dockerExternalServerProblem(walks);
+  if (externalProblem) {
+    log.error(externalProblem);
+    return { exitCode: 2, outDir };
+  }
+
   // v2 must never claim a symbolic ref is an immutable pin.
   let chCommit: string | undefined;
   let npmComponents: ReturnType<typeof resolveNpmComponents>;
