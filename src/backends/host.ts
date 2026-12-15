@@ -1248,6 +1248,7 @@ async function materializeHost(
       launch: { kind: 'script', script: join(installDir, 'run.sh'), ...(userUnitHint !== undefined ? { userUnit: userUnitHint } : {}) },
     };
     writeLockfile(installDir, lock, { privateLayout: !!layout });
+    completed = true;
     if (layout) {
       writeOutput(join(installDir, LAYOUT_MARKER), JSON.stringify({ phase: 'installed', layout }, null, 2) + '\n');
     }
@@ -1259,7 +1260,6 @@ async function materializeHost(
   log.success(`host install complete → ${installDir}`);
   log.info('');
   log.info(`Next: ${log.bold(`${join(installDir, 'run.sh')}`)}`);
-  completed = true;
   return { exitCode: 0, outDir: installDir };
   } finally {
     cleanup();
