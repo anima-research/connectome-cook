@@ -261,6 +261,52 @@ authentication. SSH and other
 transports can use externally configured Git authentication instead.
 An unrecognized credential embedded by the user in a source URL would still be
 written to `.git/config` and the lock, so never put credentials in source URLs.
+### Host-installed MCP servers
+
+If a stdio MCP server is already installed on the host, declare it in
+`mcpServers` like this:
+
+```json
+{
+  "example": {
+    "command": "/opt/node/bin/node",
+    "args": ["/opt/example-mcp/server.js", "--stdio"],
+    "source": { "external": true }
+  }
+}
+```
+
+`cook install --strict` accepts this declaration without fetching, building,
+copying or rewriting the server's launch settings. The source block cannot
+also contain git, npm or other fields. Recipes using this marker currently
+load only through cook: connectome-host's validator rejects them until a host
+change lands.
+
+`cook check` and the install preview list the server as external. The preview
+warns without failing if the command is missing or not executable, or if a
+detected absolute entry point is missing or not a readable file. The host's
+`connectome.lock` records each external server's name, command and declaring
+recipe filename, without args, env or a commit pin.
+`cook build` rejects the declaration because host paths are not image paths.
+
+Use a literal absolute path for the command. For recognized interpreters
+(Node.js as `node`, `nodejs` or a versioned name like `node22`, Bun, Deno,
+Python and `uv`),
+cook looks past leading interpreter flags for the entry point. A script
+path must also be literal and absolute (no `${VAR}`); Python's `-m` can
+name an installed module. The launch check rejects common fetch-runner
+commands and relative entry points. It leaves server arguments such as
+`--repo=acme/widgets` and `application/json` alone, even if they look like paths.
+
+This is an operator-mistake check, not a safety gate or an offline guarantee:
+unusual option orders can pass. Cook does not inspect wrappers, scripts or
+dependencies. The heuristic can also reject installed launches such as
+`python3 -Im pkg.server`, `uv run -m pkg.server`, and `npm --prefix /opt/x start`.
+You still need to install and maintain the executable and any files it uses.
+
+External executables that find their interpreter through `PATH` (for example,
+`#!/usr/bin/env node`) can pick up cook's selected engines or the user unit's
+`PATH`; to keep a specific interpreter, set `command` to its absolute path.
 
 ### Sidecars in host mode
 
@@ -331,13 +377,20 @@ pre-seeded one. See the [lifecycle RFC](docs/rfc/cook-lifecycle-and-lock-v2.md).
   reinstalls from scratch, replacing existing checkouts including `app/`.
   Don't run an older cook against a v2 install.
 - Cook publishes locks by atomic rename from a same-directory temporary file.
-  In the default layout, new locks honor the umask and rewrites preserve an
-  existing regular lock's permission bits. Split-layout locks are always
-  `0600`, including incomplete markers.
+  In the default layout, cook syncs the temporary file before the rename,
+  then syncs the directory where supported. Unexpected directory sync failures
+  warn about crash durability without undoing publication. New locks honor the
+  umask; rewrites preserve an existing regular lock's mode, not its ownership,
+  ACLs, or extended attributes. Split-layout locks are always `0600`, including
+  incomplete markers.
 - A v2-capable cook refuses to reconcile an unreadable or unsupported host
   lock (exit 2). Restore a known-good lock or choose a fresh `--out` directory.
   Before moving a damaged lock aside to reinstall in place, back up the
-  install and recover the original `--host-dependency` inputs.
+  install and recover the original `--host-dependency` inputs. Reinstalling
+  without a lock can replace existing checkouts, including `app/`.
+- A dangling lock symlink is unreadable, not absent: `cook install` refuses
+  to reconcile it and `cook run` won't use it as a reason to build.
+  An explicit `cook build` regenerates the Docker lock without reading the old one.
 
 ### Templates
 
