@@ -26,6 +26,7 @@ if (args[0] === '--version') { console.log('git version 2.53.0');
 } else if (args[0] === 'clone') {
   mkdirSync(join(args[2], '.git'), { recursive: true });
   writeFileSync(join(args[2], '.git/config'), '[remote "origin"]\\nurl = ' + args[1]);
+  writeFileSync(join(args[2], 'bun.lock'), '{}');
 } else if (args[0] === 'init') {
   mkdirSync(join(args[1], '.git'), { recursive: true });
 } else if (args[0] === 'remote' && args[1] === 'get-url') {

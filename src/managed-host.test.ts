@@ -13,7 +13,8 @@ beforeEach(() => {
   const git = (args: string[]) => execFileSync('git', args, { cwd: repo, stdio: 'pipe' });
   git(['init', '-b', 'main']); git(['config', 'user.name', 'Fixture']); git(['config', 'user.email', 'fixture@example.org']);
   writeFileSync(join(repo, 'package.json'), JSON.stringify({ name: 'host-fixture', engines: { bun: '>=1.4.3', node: '>=22.12.0' } }));
-  git(['add', 'package.json']); git(['commit', '-m', 'Fixture host']);
+  writeFileSync(join(repo, 'bun.lock'), '{}');
+  git(['add', 'package.json', 'bun.lock']); git(['commit', '-m', 'Fixture host']);
   bun = join(dir, 'bun'); node = join(dir, 'node');
   writeFileSync(bun, '#!/bin/sh\nif [ "$1" = --version ]; then echo 1.4.4; fi\n'); chmodSync(bun, 0o755);
   writeFileSync(node, '#!/bin/sh\necho v22.23.3\n'); chmodSync(node, 0o755);
@@ -217,7 +218,9 @@ test('leaving selected engines warns about the installed unit before confirmatio
     .toBeLessThan(denied.stderr.indexOf('non-interactive mode requires --yes'));
   expect(readFileSync(join(out, 'run.sh'), 'utf8')).toBe(previousLauncher);
   expect(existsSync(join(out, '.cook-engines/bin/bun'))).toBe(true);
-  const result = install();
+  // PATH engines: the fixture shims, since real Bun refuses a frozen install of
+  // this dependency-free host whatever lockfile it commits.
+  const result = install([], { ...process.env, PATH: dir + ':' + process.env.PATH });
   expect(result.status).toBe(0);
   expect(result.stderr).toContain('previously exported user unit');
   expect(existsSync(join(out, 'example.service'))).toBe(true);
@@ -556,6 +559,19 @@ for (const target of ['.cook-engines', 'example.service']) {
     writeFileSync(recipe, JSON.stringify(original));
     const result = install(['--layout', layoutFile(), '--bun-path', bun, '--node-path', node, '--user-unit', 'example.service']);
     expect(result.stderr).toContain('E_HOST_LAYOUT');
+    expect(result.stdout).not.toContain('Host install plan');
+    expect(existsSync(out)).toBe(false);
+  });
+}
+
+for (const target of ['.app.cook-previous', '.app.cook-discarded']) {
+  test(`COOK-22 R2-5 split layout refuses the host rollback path ${target} as a code target before build`, () => {
+    const original = JSON.parse(readFileSync(recipe, 'utf8'));
+    original.mcpServers.local.source = { url: repo, install: { run: 'true', runtime: 'custom' }, inContainer: { path: '/' + target } };
+    writeFileSync(recipe, JSON.stringify(original));
+    const result = install(['--layout', layoutFile(), '--bun-path', bun, '--node-path', node]);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain(`E_HOST_LAYOUT: code target ${join(out, target)}`);
     expect(result.stdout).not.toContain('Host install plan');
     expect(existsSync(out)).toBe(false);
   });

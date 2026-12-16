@@ -71,7 +71,8 @@ test.each(['none', 'identity', 'pushInsteadOf'] as const)('R1-1: real Git authen
   const repo = join(dir, 'repo');
   git(['init', '-q', '-b', 'main', repo]);
   writeFileSync(join(repo, 'index.js'), '');
-  git(['-C', repo, 'add', 'index.js']);
+  writeFileSync(join(repo, 'bun.lock'), '{}');
+  git(['-C', repo, 'add', 'index.js', 'bun.lock']);
   git(['-C', repo, 'commit', '-qm', 'fixture']);
   git(['-C', repo, 'update-ref', 'refs/pull/1/head', 'HEAD']);
   const bare = join(dir, 'bare.git');
@@ -186,6 +187,7 @@ test.each(['prefix', 'exact', 'include', 'insteadOf', 'insteadOf-prefix', 'inste
   const source = join(dir, 'source');
   git(['init', '-b', 'main', source]);
   writeFileSync(join(source, 'index.js'), 'fixture');
+  writeFileSync(join(source, 'bun.lock'), '{}');
   git(['-C', source, 'add', '.']);
   git(['-C', source, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-m', 'fixture']);
   git(['clone', '--bare', source, repo]);
@@ -332,6 +334,7 @@ test.each([
     const source = join(dir, 'source');
     git(['init', '--object-format=' + (remoteSha256 ? 'sha256' : 'sha1'), '-b', branch, source]);
     writeFileSync(join(source, 'index.js'), 'first');
+    writeFileSync(join(source, 'bun.lock'), '{}');
     git(['-C', source, 'add', '.']);
     git(['-C', source, 'commit', '-m', 'first']);
     const sha = git(['-C', source, 'rev-parse', 'HEAD']);
@@ -465,8 +468,10 @@ test.each([false, true])(`R2-1/R2-6: HTTP 401 leaves the credential store and pr
     const env = { PATH: process.env.PATH, HOME: home, GIT_CONFIG_NOSYSTEM: '1' };
     const publicRepo = join(dir, 'public');
     execFileSync('git', ['init', '-b', 'main', publicRepo], { env, stdio: 'pipe' });
+    writeFileSync(join(publicRepo, 'bun.lock'), '{}');
+    execFileSync('git', ['-C', publicRepo, 'add', 'bun.lock'], { env, stdio: 'pipe' });
     execFileSync('git', ['-C', publicRepo, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
-      'commit', '--allow-empty', '-m', 'fixture'], { env, stdio: 'pipe' });
+      'commit', '-m', 'fixture'], { env, stdio: 'pipe' });
     const bin = join(dir, 'bin'); mkdirSync(bin);
     writeFileSync(join(bin, 'bun'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
     const recipe = join(dir, 'recipe.json');

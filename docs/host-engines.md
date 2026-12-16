@@ -73,8 +73,12 @@ reports _DEPENDENCY with a `run bun install` hint. Raw subprocess output, URLs
 and executable paths are not included in engine refusal diagnostics. Invalid output/requirements are not echoed.
 
 Omitting both flags preserves legacy PATH-based behavior and does not load
-host-engines or semver, including for cook --version from a source checkout
-with pre-PR node_modules. Entering, changing, or leaving selected engines
+host-engines, including for cook --version from a source checkout
+with pre-PR node_modules. Without these flags, when the host checkout declares
+engines.bun, cook still runs `bun --version` with the PATH Bun before the host
+install and refuses one outside that range (E_HOST_BUN_VERSION); it loads
+semver only then, and warns and skips the check when semver cannot be loaded,
+the version cannot be read or compared, or engines.bun is empty or not a string. Entering, changing, or leaving selected engines
 invalidates all clone/build reuse; legacy-to-legacy reuse is unchanged. After
 confirmation, any clone reuse mismatch (including ref/build changes) marks an
 existing on-disk lock `incomplete: true` before the first clone. A failed

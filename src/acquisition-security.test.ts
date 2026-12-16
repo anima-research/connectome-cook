@@ -47,6 +47,7 @@ if (args[0] === 'ls-remote') {
 } else if (args[0] === 'clone') {
   mkdirSync(join(args[2], '.git'), { recursive: true });
   writeFileSync(join(args[2], '.git/config'), '[remote "origin"]\\nurl = ' + args[1]);
+  writeFileSync(join(args[2], 'bun.lock'), '{}');
 } else if (args[0] === 'init') {
   mkdirSync(join(args[1], '.git'), { recursive: true });
 } else if (args[0] === 'remote') {
@@ -952,7 +953,9 @@ test('R1-4: unchanged private checkout needs no token or remote Git requests', (
   expect(result.status).toBe(0);
   expect(result.stdout).toContain('unchanged');
   const reuse = gitEnvironments().slice(calls);
-  expect(reuse.map(call => call.args)).toEqual([['rev-parse', 'HEAD'], ['rev-parse', 'HEAD']]);
+  // The kept host's committed-lockfile check is a local status, not a remote request.
+  expect(reuse.map(call => call.args)).toEqual([['rev-parse', 'HEAD'],
+    ['--no-optional-locks', 'status', '--porcelain', '--untracked-files=all', '--', 'bun.lock', 'bun.lockb'], ['rev-parse', 'HEAD']]);
   expect(reuse.every(call => call.env.GIT_CONFIG_COUNT === undefined)).toBe(true);
 });
 

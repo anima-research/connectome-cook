@@ -416,6 +416,41 @@ A recipe tree whose agents all explicitly set `agent.provider` to `openai-codex`
 Host installs: [operator-selected engine preflight](docs/host-engines.md),
 [static systemd user-unit export](docs/host-user-unit.md) and
 [opt-in split layout and manual handoff](docs/host-layout.md).
+connectome-host is installed with `bun install --frozen-lockfile` from its
+committed lockfile, unless `--host-dependency` is used (that install re-resolves,
+see [docs/host-dependency.md](docs/host-dependency.md)). Either way, a checkout
+with neither `bun.lock` nor `bun.lockb` is refused before Bun runs, so a host
+with no dependencies is not supported in host mode: Bun writes no lockfile for
+it and refuses a frozen install of a hand-written one. When the host declares
+`engines.bun`, the `bun` on `PATH` must satisfy it (upgrade Bun, or select one
+with `--bun-path` and `--node-path`). A ref change keeps the existing `app/` until the new
+checkout has installed, and puts it back if that fails. That rollback lasts
+until the next `cook install`: `connectome.lock` stays marked incomplete, so
+the next install reinstalls the host from scratch, even at the same `--ch-ref`,
+and replaces `app/` with everything in it. In the default layout `run.sh`
+starts the host in `app/`, so it also holds the agent's `input/` and
+`output/`, `mcpl-servers*.json` and `logs/`: copy what you need out first.
+
+An install whose `app/bun.lock` differs from its commit (an earlier
+`bun install` rewrote it) is kept with a warning. To install exactly the
+committed versions, repair it in place; do not delete `app/`, for the reason
+above:
+
+```bash
+cd <installDir>/app
+git checkout -- bun.lock
+bun install --frozen-lockfile   # with the Bun cook uses: on PATH, or the --bun-path one
+```
+
+With `--bun-path`/`--node-path`, put cook's engine directory first on `PATH`
+so lifecycle scripts that run `node` get the selected Node, as in cook's own
+install (the warning prints this command):
+
+```bash
+PATH="<installDir>/.cook-engines/bin${PATH:+:$PATH}" <bun-path> install --frozen-lockfile
+```
+
+In a split layout, `.cook-engines/` is under the runtime directory.
 
 ## What gets generated
 
@@ -432,7 +467,7 @@ Host installs: [operator-selected engine preflight](docs/host-engines.md),
     └── <each-walked-recipe>.json    # lowered configurations (overlays applied, source → sourceMeta)
 
 <installDir>/                # cook install (host backend)
-├── app/                     # connectome-host checkout (bun install'd; extensions under app/extensions/)
+├── app/                     # connectome-host checkout (bun install --frozen-lockfile'd unless --host-dependency; extensions under app/extensions/)
 ├── <repo-basename>/         # MCP source checkouts (mirrors the container layout)
 ├── recipes/                 # lowered configurations with host-absolute paths
 ├── .env                     # shell-sourceable operator values (mode 0600)

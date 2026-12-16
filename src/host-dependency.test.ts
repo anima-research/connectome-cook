@@ -34,6 +34,17 @@ function host(range: unknown = '^1.0.0', section = 'dependencies') {
   writeFileSync(join(repo, 'package.json'), JSON.stringify({ name: 'synthetic-host', version: '1.0.0', [section]: { 'fixture-local-input': range } }));
   git(['add', 'package.json']); git(['commit', '--allow-empty', '-m', 'Synthetic host']);
 }
+/** A host without the pinned input. It installs frozen, so it commits a lockfile;
+ *  Bun refuses a frozen install of a dependency-free host, so it keeps one
+ *  vendored devDependency (no `dependencies`, no registry). */
+function unpinnedHost(message: string) {
+  mkdirSync(join(repo, 'vendor/fixture-vendored'), { recursive: true });
+  writeFileSync(join(repo, 'vendor/fixture-vendored/package.json'), JSON.stringify({ name: 'fixture-vendored', version: '1.0.0' }));
+  writeFileSync(join(repo, '.gitignore'), 'node_modules/\n');
+  writeFileSync(join(repo, 'package.json'), JSON.stringify({ name: 'synthetic-host', version: '1.0.0', devDependencies: { 'fixture-vendored': 'file:./vendor/fixture-vendored' } }));
+  execFileSync(realBun, ['install', '--offline'], { cwd: repo, stdio: 'pipe', env: { ...process.env, BUN_INSTALL_CACHE_DIR: join(dir, 'cache') } });
+  git(['add', '-A']); git(['commit', '-m', message]);
+}
 function option(name = 'fixture-local-input', path = archive, hash = digest) { return `${name}=${path}#sha256=${hash}`; }
 function install(extra: string[] = ['--host-dependency', option()], env: NodeJS.ProcessEnv = {}, bunArgs: string[] = []) {
   const result = spawnSync(realBun, [...bunArgs, resolve('bin/cook'), 'install', recipe, '--out', out, '--ch-repo', repo, ...(extra.includes('--ch-ref') ? [] : ['--ch-ref', 'main']), '--no-prompts', '--yes', ...extra], {
@@ -52,7 +63,11 @@ function refused(code: string, extra?: string[]) {
 beforeEach(() => {
   snapshots = new Set();
   dir = layoutTestDirectory('cook-local-input-test-'); repo = join(dir, 'host'); mkdirSync(repo);
-  git(['init', '-b', 'main']); git(['config', 'user.name', 'Fixture']); git(['config', 'user.email', 'fixture@example.org']); host();
+  git(['init', '-b', 'main']); git(['config', 'user.name', 'Fixture']); git(['config', 'user.email', 'fixture@example.org']);
+  // Every host install needs a committed lockfile, --host-dependency ones too (R1-4).
+  // This one records the unpinned range; the pinned install re-resolves it.
+  writeFileSync(join(repo, 'bun.lock'), JSON.stringify({ lockfileVersion: 1, workspaces: { '': { name: 'synthetic-host', dependencies: { 'fixture-local-input': '^1.0.0' } } }, packages: {} }));
+  git(['add', 'bun.lock']); host();
   out = join(dir, 'install'); recipe = join(dir, 'recipe.json'); archive = join(dir, 'input.tgz');
   writeFileSync(recipe, JSON.stringify({ name: 'Synthetic', agent: { systemPrompt: 'Test only' } }));
   mkdirSync(join(dir, 'staging'));
@@ -162,7 +177,7 @@ test('ambiguous sections and dependency overrides refuse rather than risk regist
 });
 test('explicitly dropping inputs restores original checkout rather than reusing the package.json delta', () => {
   expect(install().status).toBe(0);
-  writeFileSync(join(repo, 'package.json'), JSON.stringify({ name: 'synthetic-host', version: '1.0.0' })); git(['commit', '-am', 'No dependencies']);
+  unpinnedHost('No dependencies');
   expect(install(['--drop-host-dependencies']).status).toBe(0);
   expect(JSON.parse(readFileSync(join(out, 'app/package.json'), 'utf8')).dependencies).toBeUndefined();
   expect(JSON.parse(readFileSync(join(out, 'connectome.lock'), 'utf8')).hostDependencies).toBeUndefined();
@@ -211,15 +226,24 @@ test('superseded inputs are retained for operator-controlled rollback, including
   expect(install().status).toBe(0); const old = join(out, 'host-inputs', digest + '.tgz');
   pack('fixture-local-input', '1.4.0'); expect(install().status).toBe(0);
   expect(existsSync(old)).toBe(true);
-  writeFileSync(join(repo, 'package.json'), JSON.stringify({ name: 'synthetic-host' })); git(['commit', '-am', 'No inputs']);
+  unpinnedHost('No inputs');
   expect(install(['--drop-host-dependencies']).status).toBe(0); expect(existsSync(old)).toBe(true);
 });
-test('post-install output failure removes the mutated checkout and only this attempts new snapshot', () => {
+test('R1-1 a failure after the new checkout installs puts the previous host back, and removes only this attempts new snapshot', () => {
   expect(install().status).toBe(0); const old = join(out, 'host-inputs', digest + '.tgz');
+  const app = join(out, 'app'); writeFileSync(join(app, 'working-marker'), 'installed');
   rmSync(join(out, 'run.sh')); mkdirSync(join(out, 'run.sh')); // Force a write failure after bun install.
   pack('fixture-local-input', '1.4.0'); const failed = join(out, 'host-inputs', digest + '.tgz');
-  expect(install().status).toBe(3);
-  expect(existsSync(join(out, 'app'))).toBe(false);
+  const r = install();
+  expect(r.status).toBe(3);
+  expect(r.stdout).toContain('1 package installed'); // the replacement did install before the write failed
+  expect(r.stderr).toContain('EISDIR');
+  // The checkout in place is the one that was working, with its own pin and dependencies.
+  expect(readFileSync(join(app, 'working-marker'), 'utf8')).toBe('installed');
+  expect(JSON.parse(readFileSync(join(app, 'package.json'), 'utf8')).dependencies['fixture-local-input']).toBe('file:' + old);
+  expect(JSON.parse(readFileSync(join(app, 'node_modules/fixture-local-input/package.json'), 'utf8')).version).toBe('1.2.3');
+  expect(existsSync(join(out, '.app.cook-previous'))).toBe(false);
+  expect(JSON.parse(readFileSync(join(out, 'connectome.lock'), 'utf8')).incomplete).toBe(true);
   expect(existsSync(old)).toBe(true); expect(existsSync(failed)).toBe(false);
   expect(readdirSync(join(dir, 'staging'))).toEqual([]);
 });
@@ -426,7 +450,7 @@ test('R1-2 explicit drop rebuilds and removes even an unrecorded checkout pin', 
   const lock = JSON.parse(readFileSync(join(out, 'connectome.lock'), 'utf8'));
   delete lock.hostDependencies; writeFileSync(join(out, 'connectome.lock'), JSON.stringify(lock));
   const refused = install([]); expect(refused.status).not.toBe(0); expect(refused.stderr).toContain('E_HOST_DEPENDENCY_REINSTALL');
-  writeFileSync(join(repo, 'package.json'), JSON.stringify({ name: 'synthetic-host', version: '1.0.0' })); git(['commit', '-am', 'Unpinned host']);
+  unpinnedHost('Unpinned host');
   expect(install(['--drop-host-dependencies']).status).toBe(0);
   expect(JSON.parse(readFileSync(join(out, 'app/package.json'), 'utf8')).dependencies).toBeUndefined();
   expect(JSON.parse(readFileSync(join(out, 'connectome.lock'), 'utf8')).hostDependencies).toBeUndefined();
@@ -643,8 +667,28 @@ for (const command of ['build', 'run', 'check']) test(`R2-nit --host-dependency 
   const r = spawnSync(realBun, [resolve('bin/cook'), command, recipe, '--host-dependency', option()], { encoding: 'utf8' });
   expect(r.status).not.toBe(0); expect(r.stderr).toContain('--host-dependency is only supported by install');
 });
+test('COOK-22 R2-4 a retry after a kill mid-reinstall inspects the set-aside checkout, not a partial app/package.json', () => {
+  expect(install().status).toBe(0);
+  const app = join(out, 'app'), aside = join(out, '.app.cook-previous'), lockPath = join(out, 'connectome.lock');
+  writeFileSync(join(app, 'working-marker'), 'installed');
+  // What a SIGKILL while the replacement's package.json is written leaves behind.
+  fs.renameSync(app, aside); mkdirSync(app); writeFileSync(join(app, 'package.json'), '{"name": "synthetic-ho');
+  writeFileSync(lockPath, JSON.stringify({ ...JSON.parse(readFileSync(lockPath, 'utf8')), incomplete: true }));
+  // Without the pin, the refusal names the pin the set-aside checkout carries, and nothing is moved.
+  const plain = install([]);
+  expect(plain.status).not.toBe(0);
+  expect(plain.stderr).toContain('E_HOST_DEPENDENCY_REINSTALL: lock or checkout records host dependencies (fixture-local-input)');
+  expect(plain.stderr).not.toContain('cannot inspect retained checkout');
+  expect(readFileSync(join(aside, 'working-marker'), 'utf8')).toBe('installed');
+  // Repeating the same --host-dependency command recovers and reinstalls.
+  const retry = install(); if (retry.status) console.error(retry.stdout, retry.stderr);
+  expect(retry.status).toBe(0);
+  expect(existsSync(aside)).toBe(false);
+  expect(JSON.parse(readFileSync(join(app, 'node_modules/fixture-local-input/package.json'), 'utf8')).version).toBe('1.2.3');
+  expect(JSON.parse(readFileSync(lockPath, 'utf8')).incomplete).toBeUndefined();
+});
 test('R2-nit dropping absent pins keeps an unchanged host', () => {
-  writeFileSync(join(repo, 'package.json'), JSON.stringify({ name: 'synthetic-host' })); git(['commit', '-am', 'Flagless host']);
+  unpinnedHost('Flagless host');
   expect(install([]).status).toBe(0);
   writeFileSync(join(out, 'app', 'kept'), 'keep');
   const r = install(['--drop-host-dependencies']);
@@ -772,7 +816,7 @@ for (const phase of ['fetch', 'build', 'stubborn build']) for (const signal of [
 
 for (const pins of [false, true]) test(`R3-2 conflict-marker manifest with lock pins=${pins}`, () => {
   if (!pins) {
-    writeFileSync(join(repo, 'package.json'), JSON.stringify({ name: 'synthetic-host' })); git(['commit', '-am', 'Flagless host']);
+    unpinnedHost('Flagless host');
   }
   expect(install(pins ? undefined : []).status).toBe(0);
   const manifest = join(out, 'app/package.json');
@@ -1006,10 +1050,37 @@ test('merge dependency interaction: failed split pin reinstall retains incomplet
   expect(failed.hostDependencies[0].sha256).toBe(digest);
   expect(failed.launch.userUnit).toBe(join(out, 'example.service'));
   expect(statSync(lockPath).mode & 0o7777).toBe(0o600);
-  expect(existsSync(join(out, 'app'))).toBe(false);
+  // The previous pinned checkout is put back (R1-1), still pointing at its retained snapshot.
+  expect(JSON.parse(readFileSync(join(out, 'app/package.json'), 'utf8')).dependencies['fixture-local-input']).toBe('file:' + failed.hostDependencies[0].snapshot);
+  expect(existsSync(failed.hostDependencies[0].snapshot)).toBe(true);
+  expect(existsSync(join(out, '.app.cook-previous'))).toBe(false);
   expect(JSON.parse(readFileSync(join(out, '.cook-layout.json'), 'utf8')).phase).toBe('installing');
   const run = spawnSync(realBun, [resolve('bin/cook'), 'run', out], { encoding: 'utf8' });
   expect(run.status).toBe(1); expect(run.stderr).toContain('last install failed');
   resetBun(); expect(install(pinned).status).toBe(0);
   expect(JSON.parse(readFileSync(lockPath, 'utf8')).incomplete).toBeUndefined();
+});
+
+test('R1-4 a pinned install of a host that commits no lockfile is refused before package.json is edited', () => {
+  git(['rm', '-q', 'bun.lock']); git(['commit', '-m', 'Drop lockfile']);
+  const r = install();
+  expect(r.status).toBe(3);
+  expect(r.stderr).toContain('E_HOST_LOCKFILE_MISSING');
+  expect(r.stdout).not.toContain('building');
+  expect(existsSync(join(out, 'app'))).toBe(false);
+});
+test('R1-2 a pinned install checks the PATH Bun against engines.bun before editing package.json', () => {
+  writeFileSync(join(repo, 'package.json'), JSON.stringify({ name: 'synthetic-host', version: '1.0.0', engines: { bun: '>=1.4.3' }, dependencies: { 'fixture-local-input': '^1.0.0' } }));
+  git(['commit', '-am', 'Declare engines.bun']);
+  const calls = join(dir, 'bun-calls');
+  writeFileSync(join(shim, 'bun'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${calls}'\nif [ "$1" = --version ]; then echo 1.3.14; exit 0; fi\nexit 99\n`);
+  const r = install();
+  expect(r.status).toBe(3);
+  expect(r.stderr).toContain('E_HOST_BUN_VERSION: Bun 1.3.14');
+  expect(readFileSync(calls, 'utf8')).toBe('--version\n');
+  expect(existsSync(join(out, 'app'))).toBe(false);
+  // A satisfying Bun installs the pin as before.
+  writeFileSync(join(shim, 'bun'), `#!/bin/sh\nexec env BUN_INSTALL_CACHE_DIR='${join(dir, "cache")}' '${realBun}' "$@" --offline\n`);
+  const ok = install(); if (ok.status) console.error(ok.stdout, ok.stderr);
+  expect(ok.status).toBe(0);
 });

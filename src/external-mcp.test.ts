@@ -165,9 +165,11 @@ describe('external servers on the CLI', () => {
     mkdirSync(repo);
     const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, env: env(), stdio: 'pipe' });
     git('init', '-b', 'main');
-    git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '--allow-empty', '-m', 'fixture');
+    writeFileSync(join(repo, 'bun.lock'), '{}');
+    git('add', 'bun.lock');
+    git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-m', 'fixture');
     // No network package install.
-    writeFileSync(join(dir, 'bun'), '#!/bin/sh\ntest "$*" = install\n', { mode: 0o755 });
+    writeFileSync(join(dir, 'bun'), '#!/bin/sh\ntest "$*" = "install --frozen-lockfile"\n', { mode: 0o755 });
     return cook('install', '--out', out, '--yes', '--ch-repo', repo, '--ch-ref', 'main');
   }
 
