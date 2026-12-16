@@ -158,7 +158,10 @@ git push --follow-tags               # the release commit and its tag
   release the next patch rather than moving the tag.
 - **Which bump:** before 1.0, a release with anything under
   `### Breaking` takes a new minor (0.3.x to 0.4.0); from 1.0, a new
-  major. This is a convention: nothing checks it.
+  major. A prerelease of such a version (`0.4.0-rc.1`) counts as it. The
+  `version` hook refuses any other bump while a `breaking` fragment or a
+  filled `### Breaking` subsection is pending, before npm commits or tags,
+  and the `Release` workflow refuses a tag whose changelog section has one.
 
 ## Building and testing
 

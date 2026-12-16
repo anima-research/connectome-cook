@@ -88,7 +88,7 @@ const changelog = (dir: string) => readFileSync(join(dir, "CHANGELOG.md"), "utf8
 const pending = (dir: string) => readdirSync(join(dir, "changelog.d")).sort();
 
 test("folds fragments into a versioned section in canonical order and deletes them", () => {
-  const dir = setup({
+  const dir = setup({ version: "2.0.0",
     fragments: {
       "z-later.fixed.md": "- Fixed thing.\n",
       "a-first.added.md": "- Added thing,\n  continued on an indented line.\n",
@@ -99,7 +99,7 @@ test("folds fragments into a versioned section in canonical order and deletes th
   assert.equal(r.status, 0, r.stderr);
   const text = changelog(dir);
   assert.equal(
-    section(text, "1.1.0"),
+    section(text, "2.0.0"),
     [
       "### Breaking",
       "",
@@ -115,7 +115,7 @@ test("folds fragments into a versioned section in canonical order and deletes th
       "- Fixed thing.",
     ].join("\n"),
   );
-  assert.match(text, /^## Unreleased\n\n## 1\.1\.0 — \d{4}-\d{2}-\d{2}\n/m, "fresh empty Unreleased above the cut");
+  assert.match(text, /^## Unreleased\n\n## 2\.0\.0 — \d{4}-\d{2}-\d{2}\n/m, "fresh empty Unreleased above the cut");
   assert.ok(text.startsWith("# Changelog\n\nIntro that mentions"), "file header preserved");
   assert.equal(section(text, "1.0.0"), "### Fixed\n\n- Old entry.", "older section untouched");
   assert.deepEqual(pending(dir), ["README.md"], "consumed fragments deleted, README kept");
@@ -138,7 +138,7 @@ test("merges fragments into directly-filed Unreleased entries, reordering subsec
 });
 
 test("breaking fragments join an audience-qualified Breaking heading", () => {
-  const dir = setup({
+  const dir = setup({ version: "2.0.0",
     changelog: BASE_CHANGELOG.replace(
       "## Unreleased\n",
       "## Unreleased\n\n### Fixed\n\n- Manual fix.\n\n### Breaking (module authors only)\n\n- Manual break.\n",
@@ -148,7 +148,7 @@ test("breaking fragments join an audience-qualified Breaking heading", () => {
   const r = run(dir);
   assert.equal(r.status, 0, r.stderr);
   assert.equal(
-    section(changelog(dir), "1.1.0"),
+    section(changelog(dir), "2.0.0"),
     "### Breaking (module authors only)\n\n- Manual break.\n\n- Fragment break.\n\n### Fixed\n\n- Manual fix.",
   );
 });
@@ -185,10 +185,10 @@ test("a prerelease doesn't block its final release", () => {
 
 test("accepts a fenced code block inside an item, comments and rules included", () => {
   const body = "- **Operators:** migrate with:\n\n  ```bash\n  # re-cook the bundle\n  cook build r.json\n  ---\n  ```\n";
-  const dir = setup({ fragments: { "m.breaking.md": body } });
+  const dir = setup({ version: "2.0.0", fragments: { "m.breaking.md": body } });
   const r = run(dir);
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(section(changelog(dir), "1.1.0"), `### Breaking\n\n${body.trim()}`);
+  assert.equal(section(changelog(dir), "2.0.0"), `### Breaking\n\n${body.trim()}`);
 });
 
 test("leaves no blank line at the end of the file when the cut section is the last", () => {
@@ -221,7 +221,20 @@ test("--check refuses what the release would refuse", () => {
   }
 });
 
+test("breaking entries go out in a version that opens a line, prereleases included", () => {
+  for (const version of ["0.2.0", "0.2.0-rc.1", "2.0.0", "2.0.0-rc.1", "0.0.4"]) {
+    const dir = setup({ version, fragments: { "b.breaking.md": "- **Operators:** x.\n" } });
+    const r = run(dir);
+    assert.equal(r.status, 0, `${version}: ${r.stderr}`);
+  }
+});
+
 const refusals: [string, Fixture, RegExp][] = [
+  ["a breaking fragment in a patch", { version: "1.1.1", fragments: { "b.breaking.md": "- x\n" } }, /1\.1\.1 would release breaking entries \('### Breaking'; fragments: changelog\.d\/b\.breaking\.md\) in a patch/],
+  ["a breaking fragment in a pre-1.0 patch", { version: "0.1.2", fragments: { "b.breaking.md": "- x\n" } }, /0\.1\.2 would release breaking entries/],
+  ["a breaking fragment in a patch's prerelease", { version: "0.1.2-rc.1", fragments: { "b.breaking.md": "- x\n" } }, /0\.1\.2-rc\.1 would release breaking entries/],
+  ["a breaking fragment in a minor from 1.0", { version: "1.1.0", fragments: { "b.breaking.md": "- x\n" } }, /1\.1\.0 would release breaking entries/],
+  ["a directly-filed Breaking subsection in a patch", { version: "0.1.2", changelog: BASE_CHANGELOG.replace("## Unreleased\n", "## Unreleased\n\n### Breaking (operators only)\n\n- Manual break.\n") }, /'### Breaking \(operators only\)'\) in a patch/],
   ["nothing to release", {}, /nothing to release as 1\.1\.0/],
   ["duplicate version section", { version: "1.0.0", fragments: { "a.fixed.md": "- x\n" } }, /'## 1\.0\.0' section already exists/],
   ["unrecognized category suffix", { fragments: { "oops.md": "- x\n" } }, /changelog\.d\/oops\.md: unrecognized file/],

@@ -45,6 +45,22 @@ jobs:
             echo "::error::Tag ${GITHUB_REF_NAME} (${GITHUB_SHA}) isn't on main. Push the release commit to main along with its tag (git push --follow-tags)."
             exit 1
           fi
+          # A breaking entry goes out in a version that opens a release
+          # line: x.y.0 before 1.0, x.0.0 from 1.0, any 0.0.z. `npm version`
+          # refuses otherwise; this catches a tag made around its hook. The
+          # fragments are folded by now, so the tagged section is read.
+          IFS=. read -r major minor patch <<< "${ver%%[-+]*}"
+          if [ "$major" -gt 0 ]; then opens=$(( minor == 0 && patch == 0 )); else opens=$(( minor == 0 || patch == 0 )); fi
+          breaking=$(awk -v ver="$ver" '
+            /^## / { if (in_section) exit; in_section = ($2 == ver); next }
+            !in_section { next }
+            /^### / { in_breaking = (tolower($2) ~ /^breaking/); next }
+            in_breaking && NF { print; exit }
+          ' CHANGELOG.md)
+          if [ -n "$breaking" ] && [ "$opens" -eq 0 ]; then
+            echo "::error::${GITHUB_REF_NAME} releases breaking entries in a patch: its CHANGELOG.md section has a '### Breaking' subsection. Breaking changes take a new minor before 1.0 and a new major from 1.0 (see CONTRIBUTING.md)."
+            exit 1
+          fi
 
       - name: Setup Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0

@@ -166,6 +166,31 @@ function mergeFragments(body, frags) {
   return chunks.join("\n\n");
 }
 
+// Whether a version opens a release line: x.y.0 before 1.0, x.0.0 from 1.0
+// (a prerelease of one included), and any 0.0.z, each its own line.
+function opensLine(version) {
+  const m = /^(\d+)\.(\d+)\.(\d+)(?:[-+]|$)/.exec(version);
+  if (!m) return false;
+  const [major, minor, patch] = m.slice(1).map(Number);
+  if (major > 0) return minor === 0 && patch === 0;
+  return minor === 0 || patch === 0;
+}
+
+// Titles of the section's Breaking subsections that have anything in them.
+function breakingTitles(section) {
+  const titles = [];
+  let title = null;
+  for (const line of section.split("\n")) {
+    const h = line.match(/^###\s+(.*)$/);
+    if (h) title = h[1].trim();
+    else if (title?.toLowerCase().startsWith("breaking") && line.trim() !== "") {
+      titles.push(title);
+      title = null;
+    }
+  }
+  return titles;
+}
+
 function main() {
   const check = process.argv.includes("--check");
   const { version } = JSON.parse(readFileSync("package.json", "utf8"));
@@ -213,6 +238,20 @@ function main() {
     fail(
       `nothing to release as ${version} — no fragments in ${FRAGMENT_DIR}/ ` +
         "and no entries under '## Unreleased'.",
+    );
+  }
+
+  // A breaking entry goes out in a version that opens a release line: a new
+  // minor before 1.0, a new major from 1.0. Refused here, before npm commits
+  // or tags; the Release workflow checks the tagged section the same way.
+  const breaking = breakingTitles(merged);
+  if (breaking.length > 0 && !opensLine(version)) {
+    const from = fragments.filter((f) => f.category === "breaking").map((f) => `${FRAGMENT_DIR}/${f.name}`);
+    fail(
+      `${version} would release breaking entries ('### ${breaking.join("', '### ")}'` +
+        (from.length ? `; fragments: ${from.join(", ")}` : "") +
+        ") in a patch. Restore package.json (git checkout package.json) and run " +
+        "'npm version minor' before 1.0, 'npm version major' from 1.0.",
     );
   }
 
